@@ -347,6 +347,25 @@ async def lifespan(app: FastAPI):
             "JWT_SECRET is empty. JWT tokens are signed with DASHBOARD_PASSWORD; set a dedicated JWT_SECRET."
         )
 
+    # When running with more than one Uvicorn worker each process will start its
+    # own APScheduler instance, causing jobs (scan, backup, daily backtest, etc.)
+    # to run concurrently and potentially duplicate.  The supported deployment
+    # is a single worker or a dedicated scheduler process.  If you need
+    # multi-worker operation consider running the scheduler outside the web
+    # process (e.g. via systemd, Docker compose scale, or a separate service).
+    workers_str = os.getenv("WORKERS", "1")
+    try:
+        workers = int(workers_str)
+    except ValueError:
+        workers = 1
+    if workers > 1:
+        logger.warning(
+            "Running with %d Uvicorn worker(s); each worker will start its own "
+            "APScheduler instance, potentially duplicating jobs.  Use a single "
+            "worker or deploy the scheduler as a separate process.",
+            workers,
+        )
+
     telegram = TelegramService()
     await telegram.start()
     app.state.telegram = telegram
