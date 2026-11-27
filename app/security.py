@@ -191,11 +191,28 @@ def verify_session_token(token: str) -> bool:
 
 
 def _jwt_secret(env=None) -> str:
+    """Return the JWT signing secret.
+
+    The *jwt_secret* setting is the authoritative source.  When it is empty
+    and the process is running with authentication enabled (dashboard_password
+    or api_token configured) we raise immediately so that a mis‑configured
+    deployment does not silently start signing tokens with the dashboard
+    password — or with nothing at all.
+    """
     env = env or get_settings()
-    raw = getattr(env, "jwt_secret", "") or getattr(env, "dashboard_password", "")
+    raw = getattr(env, "jwt_secret", None)
+    if not raw:
+        # Only fall back to the dashboard password for the legacy basic‑auth
+        # login flow; JWT signing must have its own secret.
+        dashboard_pw = getattr(env, "dashboard_password", "") or ""
+        raise ValueError(
+            "JWT_SECRET must be configured when authentication is active; "
+            f"found only DASHBOARD_PASSWORD (or nothing). Set a dedicated "
+            "JWT_SECRET in your .env (e.g. a 32‑byte random value)."
+        )
     if hasattr(raw, "get_secret_value"):
         raw = raw.get_secret_value()
-    return str(raw or "")
+    return str(raw)
 
 
 def authenticate_bearer(token: str, env) -> tuple | None:
