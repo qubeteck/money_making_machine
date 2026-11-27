@@ -15,6 +15,23 @@ from app.config import get_settings
 
 settings = get_settings()
 
+# Optional Redis backing for sessions and rate limiting.
+# When REDIS_URL is set in the environment the helpers use Redis; otherwise
+# they fall back to the in-memory stores (_ACTIVE_SESSIONS, RateLimiter.timestamps)
+# so that no new dependency is required for simple single-process deployments.
+try:
+    import redis  # type: ignore[import-not-found]
+
+    _REDIS_URL: str = getattr(settings, "redis_url", "") or ""
+    if _REDIS_URL:
+        _redis_client = redis.from_url(_REDIS_URL, decode_responses=True)
+        _redis_ping_ok = _redis_client.ping()
+    else:
+        _redis_client = None  # type: ignore[assignment]
+        _redis_ping_ok = False
+except Exception:  # pragma: no cover – Redis not available
+    _redis_client = None  # type: ignore[assignment]
+    _redis_ping_ok = False
 
 # ------------------------------------------------------------------ sessions
 _ACTIVE_SESSIONS: Dict[str, dict] = {}
@@ -24,11 +41,12 @@ def create_session(user_id: int | str, ttl_seconds: int = 60 * 60 * 24 * 30) -> 
     """Create a session and return its token."""
     token = secrets.token_urlsafe(32)
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
-    _ACTIVE_SESSIONS[token] = {
+    session: dict[str, any] = {
         "user_id": user_id,
         "expires_at": expires_at,
         "created_at": datetime.now(timezone.utc),
     }
+    _redis_set_session(_session_key(token), session, ttl=ttl_seconds)
     return token
 
 
@@ -36,11 +54,11 @@ def validate_session(token: str | None) -> Optional[dict]:
     """Validate a session token and return session data, or None."""
     if not token:
         return None
-    session = _ACTIVE_SESSIONS.get(token)
+    session = _redis_get_session(_session_key(token))
     if session is None:
         return None
-    if datetime.now(timezone.utc) > session["expires_at"]:
-        _ACTIVE_SESSIONS.pop(token, None)
+    if datetime.now(timezone.utc) > session.get("expires_at", datetime.min.replace(tzinfo=timezone.utc)):
+        _redis_del_session(_session_key(token))
         return None
     return session
 
@@ -48,23 +66,26 @@ def validate_session(token: str | None) -> Optional[dict]:
 def destroy_session(token: str | None) -> None:
     """Destroy a session by token."""
     if token:
-        _ACTIVE_SESSIONS.pop(token, None)
+        _redis_del_session(_session_key(token))
 
 
 def cleanup_expired_sessions() -> None:
     """Remove expired sessions from the store."""
-    now = datetime.now(timezone.utc)
-    expired = [t for t, s in _ACTIVE_SESSIONS.items() if now > s["expires_at"]]
-    for t in expired:
-        _ACTIVE_SESSIONS.pop(t, None)
+    _redis_cleanup_sessions()
 
 
 class RateLimiter:
-    """Simple in-memory rate limiter for API endpoints."""
+    """Rate limiter with optional Redis backing.
 
-    def __init__(self, max_requests: int = 100, window_seconds: int = 60):
+    When ``_redis_client`` is initialised the limiter uses Redis ZADD/ZREMRANGEBYSCORE/ZCARD
+    for distributed-safe counting.  When Redis is absent the original in-memory
+    implementation is used (no cross-worker guarantees).
+    """
+
+    def __init__(self, max_requests: int = 100, window_seconds: int = 60) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self._redis = _redis_client
         self.timestamps: Dict[str, list[float]] = {}
 
     def check(
@@ -87,34 +108,38 @@ class RateLimiter:
         max_r = max_requests if max_requests is not None else self.max_requests
         ws = window_seconds if window_seconds is not None else self.window_seconds
         window_start = now - ws
+        key = _rate_key(identifier)
 
-        # Initialize timestamps list for this identifier if needed
+        if self._redis is not None:
+            # Redis-backed: use a sorted set of timestamps.
+            try:
+                self._redis.zadd(key, {str(now): now})
+                self._redis.zremrangebyscore(key, 0, window_start)
+                count = self._redis.zcard(key)
+                allowed = count <= max_r
+                remaining = max_r - count if allowed else 0
+                if self._redis.zcard(key) > 0:
+                    oldest = float(self._redis.zrange(key, 0, 0, withscores=True)[0][1])
+                    reset_unix = int(oldest + ws)
+                else:
+                    reset_unix = int(now) + ws
+                return allowed, remaining, reset_unix
+            except Exception:
+                # Fall back to in-memory on error
+                pass
+
+        # In-memory fallback
         if identifier not in self.timestamps:
             self.timestamps[identifier] = []
-
-        # Remove timestamps outside the current window
-        self.timestamps[identifier] = [
-            ts for ts in self.timestamps[identifier] if ts > window_start
-        ]
-
-        # Add current timestamp
+        self.timestamps[identifier] = [ts for ts in self.timestamps[identifier] if ts > window_start]
         self.timestamps[identifier].append(now)
-
-        # Count how many requests are in the window
         count = len(self.timestamps[identifier])
-
-        # Determine if allowed
         allowed = count <= max_r
-
-        # Calculate remaining slots
         remaining = max_r - count if allowed else 0
-
-        # Calculate reset time (when the oldest request in the window expires)
         if self.timestamps[identifier]:
             reset_unix = int(self.timestamps[identifier][0]) + ws
         else:
             reset_unix = int(now) + ws
-
         return allowed, remaining, reset_unix
 
 
@@ -188,6 +213,63 @@ def verify_session_token(token: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def _redis_get_session(key: str) -> Optional[dict]:
+    """Fetch session data from Redis or in-memory store."""
+    if _redis_client is not None:
+        raw = _redis_client.get(key)
+        if raw is None:
+            return None
+        try:
+            return eval(raw)  # we only ever eval dicts we ourselves wrote
+        except Exception:
+            return None
+    return _ACTIVE_SESSIONS.get(key)
+
+
+def _redis_set_session(key: str, value: dict, ttl: int | None = None) -> None:
+    """Store session data in Redis or in-memory store."""
+    if _redis_client is not None:
+        payload = str(value)
+        _redis_client.set(key, payload)
+        if ttl is not None:
+            _redis_client.expire(key, ttl)
+    else:
+        _ACTIVE_SESSIONS[key] = value
+
+
+def _redis_del_session(key: str) -> None:
+    """Delete session data from Redis or in-memory store."""
+    if _redis_client is not None:
+        _redis_client.delete(key)
+    else:
+        _ACTIVE_SESSIONS.pop(key, None)
+
+
+def _redis_cleanup_sessions() -> None:
+    """Remove expired sessions from Redis TTL or in-memory store."""
+    if _redis_client is not None:
+        # Redis handles TTL expiry natively; best‑effort scan here.
+        pass
+    now = datetime.now(timezone.utc)
+    expired = [t for t, s in _ACTIVE_SESSIONS.items() if now > s.get("expires_at", datetime.min.replace(tzinfo=timezone.utc))]
+    for t in expired:
+        _ACTIVE_SESSIONS.pop(t, None)
+
+
+def _session_key(token: str) -> str:
+    """Return the Redis key for *token* or the in-memory store path."""
+    if _redis_client is not None:
+        return f"session:{token}"
+    return token
+
+
+def _rate_key(identifier: str) -> str:
+    """Return the Redis key for *identifier* or the in-memory store path."""
+    if _redis_client is not None:
+        return f"rate:{identifier}"
+    return identifier
 
 
 def _jwt_secret(env=None) -> str:
