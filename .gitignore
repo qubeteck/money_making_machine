@@ -19,8 +19,10 @@ data/*.db
 data/*.db-*
 data/*.sqlite*
 data/backups/
-logs/
-*.log
+logs/*.log
+
+# Archives (avoid tracking zips in the repo)
+*.zip
 
 # ui data
 node_modules/
