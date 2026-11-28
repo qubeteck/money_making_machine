@@ -90,6 +90,9 @@ export interface Scan {
   score: number;
   status: string;
   reason: string;
+  strategy?: string;
+  regime?: string;
+  confidence?: number;
 }
 
 export interface Signal {
@@ -110,6 +113,12 @@ export interface Signal {
   trend_timeframe: string;
   structure_timeframe: string;
   entry_timeframe: string;
+  strategy?: string;
+  regime?: string;
+  regime_confidence?: number;
+  confidence?: number;
+  indicators?: Record<string, number>;
+  rejection_reasons?: string[];
 }
 
 export interface LogEntry {
@@ -399,6 +408,8 @@ export interface AdvancedSignal {
   symbol: string;
   side: "BUY" | "SELL";
   strategy: string;
+  regime?: string;
+  regime_confidence?: number;
   tf: string;
   confidence: number;
   status: string;

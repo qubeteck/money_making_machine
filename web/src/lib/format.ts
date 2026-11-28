@@ -183,6 +183,31 @@ export function trendTone(trend: string | null | undefined): "emerald" | "rose" 
   return "slate";
 }
 
+/** Tone for adaptive market-regime labels. */
+export function regimeTone(regime: string | null | undefined): "emerald" | "rose" | "amber" | "sky" | "violet" | "slate" | "blue" {
+  const value = String(regime ?? "").toLowerCase();
+  switch (value) {
+    case "trending_bullish":
+    case "bull":
+      return "emerald";
+    case "trending_bearish":
+    case "bear":
+      return "rose";
+    case "breakout":
+      return "sky";
+    case "ranging":
+      return "amber";
+    case "high_volatility":
+    case "high volatility":
+      return "violet";
+    case "low_volatility":
+    case "low volatility":
+      return "blue";
+    default:
+      return "slate";
+  }
+}
+
 /** A short trend label for dense cards and tables; keep the full value in a title. */
 export function compactTrend(trend: string | null | undefined): string {
   const value = String(trend ?? "").toLowerCase();

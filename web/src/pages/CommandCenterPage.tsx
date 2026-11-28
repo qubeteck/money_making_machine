@@ -16,6 +16,7 @@ import {
   Zap as ZapIcon,
 } from "lucide-react";
 import { apiGet, apiPost, errorMessage } from "../lib/api";
+import { apiUrl } from "../lib/config";
 import {
   cn,
   compactStatus,
@@ -128,7 +129,7 @@ export function CommandCenterPage() {
     let source: EventSource | null = null;
 
     try {
-      source = new EventSource("/api/advanced/stream");
+      source = new EventSource(apiUrl("/api/advanced/stream"));
       source.addEventListener("open", () => {
         if (!disposed) setStreamStatus("live");
       });
@@ -547,7 +548,7 @@ export function CommandCenterPage() {
                         <SideBadge side={signal.side} />
                       </div>
                       <p className="mt-0.5 truncate text-[10px] text-slate-500">
-                        {signal.strategy} · {signal.tf} · {signal.time}
+                        {signal.strategy} · regime {signal.regime} · {signal.tf} · {signal.time}
                       </p>
                     </div>
                     <div className="w-16 shrink-0">

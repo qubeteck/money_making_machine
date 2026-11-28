@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Sequence
 
 from app.strategy import indicators
+from app.strategy.adaptive import analyze_adaptive
+from app.strategy.regime import RegimeState, detect_regime
 from app.strategy.structure import (
     StructureEvent,
     Zone,
@@ -15,6 +17,7 @@ from app.strategy.structure import (
     detect_swings,
 )
 from app.strategy.types import Candle, timeframe_seconds
+from app.trading_config import ADAPTIVE, REGIME, RISK_GUARDRAILS, STRATEGY, TRADING_DEFAULTS
 
 
 @dataclass(slots=True)
@@ -63,7 +66,11 @@ class BacktestResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def _annotate_zones(zones: Sequence[Zone], candles: Sequence[Candle], max_age: int = 500) -> list[TimedZone]:
+def _annotate_zones(
+    zones: Sequence[Zone],
+    candles: Sequence[Candle],
+    max_age: int = int(STRATEGY["structure_zone_max_age_bars"]),
+) -> list[TimedZone]:
     timed: list[TimedZone] = []
     for zone in zones:
         dead: int | None = None
@@ -95,8 +102,8 @@ def _active_zones(
     price: float,
     atr_value: float,
     direction: int,
-    max_distance_atr: float = 2.0,
-    max_age_bars: int = 500,
+    max_distance_atr: float = float(STRATEGY["structure_zone_distance_atr"]),
+    max_age_bars: int = int(STRATEGY["structure_zone_max_age_bars"]),
 ) -> list[tuple[Zone, float]]:
     if atr_value <= 0:
         return []
@@ -128,6 +135,107 @@ def _last_event_before(events: Sequence[StructureEvent], index: int) -> Structur
     return event
 
 
+def _regime_at(
+    *,
+    trend_candles: Sequence[Candle],
+    structure_candles: Sequence[Candle],
+    entry_candles: Sequence[Candle],
+    trend_tf: str,
+    structure_tf: str,
+    entry_tf: str,
+    trend_index: int,
+    structure_index: int,
+    entry_index: int,
+) -> RegimeState:
+    """Regime state aligned to a candidate setup, mirroring the live detector.
+
+    The backtester evaluates closed-candle windows ending at the indexes of the
+    setup being tested, so the adaptive regime gate sees the same kind of candle
+    context as the live scan loop.
+    """
+    trend_window = trend_candles[
+        max(0, trend_index - int(REGIME["min_trend_candles"]) + 1) : trend_index + 1
+    ]
+    structure_window = structure_candles[
+        max(0, structure_index - int(REGIME["min_structure_candles"]) + 1) : structure_index + 1
+    ]
+    entry_window = entry_candles[
+        max(0, entry_index - int(REGIME["min_entry_candles"]) + 1) : entry_index + 1
+    ]
+    return detect_regime(
+        candles_by_tf={
+            trend_tf: trend_window,
+            structure_tf: structure_window,
+            entry_tf: entry_window,
+        },
+        trend_tf=trend_tf,
+        entry_tf=entry_tf,
+        structure_tf=structure_tf,
+    )
+
+
+def _adaptive_setup_at(
+    *,
+    symbol: str,
+    trend_candles: Sequence[Candle],
+    structure_candles: Sequence[Candle],
+    entry_candles: Sequence[Candle],
+    trend_tf: str,
+    structure_tf: str,
+    entry_tf: str,
+    trend_index: int,
+    structure_index: int,
+    entry_index: int,
+    min_score: float,
+    rr_target: float,
+) -> dict | None:
+    """Run the regime-based adaptive entry candidates for a single bar.
+
+    Mirrors the live adaptive layer: the SMC trend engine is primary, while the
+    breakout / mean-reversion candidates are selected from the detected market
+    regime when the trend engine does not produce a qualified setup.
+    """
+    trend_window = trend_candles[
+        max(0, trend_index - int(STRATEGY["min_trend_candles"]) + 1) : trend_index + 1
+    ]
+    structure_window = structure_candles[
+        max(0, structure_index - int(STRATEGY["min_structure_candles"]) + 1) : structure_index + 1
+    ]
+    entry_window = entry_candles[
+        max(0, entry_index - int(STRATEGY["min_entry_candles"]) + 1) : entry_index + 1
+    ]
+    analysis, _diagnostics = analyze_adaptive(
+        symbol=symbol,
+        candles_by_tf={
+            trend_tf: trend_window,
+            structure_tf: structure_window,
+            entry_tf: entry_window,
+        },
+        trend_tf=trend_tf,
+        structure_tf=structure_tf,
+        entry_tf=entry_tf,
+        min_score=min_score,
+        session_filter=False,
+        session_start_utc=int(TRADING_DEFAULTS["session_start_utc"]),
+        session_end_utc=int(TRADING_DEFAULTS["session_end_utc"]),
+        rr_target=rr_target,
+        now=None,
+        min_confidence=float(ADAPTIVE["min_confidence"]),
+        allow_alternatives=True,
+    )
+    if analysis is None or not analysis.qualified:
+        return None
+    return {
+        "side": analysis.side,
+        "direction": 1 if analysis.side == "long" else -1,
+        "score": analysis.score,
+        "stop": analysis.stop,
+        "take_profit": analysis.take_profit,
+        "regime": analysis.regime,
+        "risk_multiplier": analysis.risk_multiplier,
+    }
+
+
 def _stop_for_long(
     entry: float,
     atr_value: float,
@@ -137,16 +245,23 @@ def _stop_for_long(
     zones: Sequence[tuple[Zone, float]],
 ) -> float:
     lows = [s.price for s in swings if s.kind == "low" and s.confirm_index <= index and s.price < entry]
-    candidates = [entry - 0.8 * atr_value]
+    candidates = [entry - STRATEGY["stop_swing_atr"] * atr_value]
     if lows:
         candidates.append(max(lows, key=lambda p: p))
     candidates.extend(zone.bottom for zone, _ in zones[:2])
-    candidates.append(min(c.low for c in entry_candles[max(0, index - 5) : index + 1]))
-    stop = min(candidates) - 0.35 * atr_value
-    if entry - stop > 4.0 * atr_value:
-        stop = entry - 3.0 * atr_value
-    if entry - stop < 0.35 * atr_value:
-        stop = entry - 0.6 * atr_value
+    candidates.append(
+        min(
+            c.low
+            for c in entry_candles[
+                max(0, index - STRATEGY["stop_recent_bars"] + 1) : index + 1
+            ]
+        )
+    )
+    stop = min(candidates) - STRATEGY["stop_buffer_atr"] * atr_value
+    if entry - stop > STRATEGY["stop_max_atr"] * atr_value:
+        stop = entry - STRATEGY["stop_fallback_atr"] * atr_value
+    if entry - stop < STRATEGY["stop_buffer_atr"] * atr_value:
+        stop = entry - STRATEGY["stop_min_atr"] * atr_value
     return stop
 
 
@@ -159,16 +274,23 @@ def _stop_for_short(
     zones: Sequence[tuple[Zone, float]],
 ) -> float:
     highs = [s.price for s in swings if s.kind == "high" and s.confirm_index <= index and s.price > entry]
-    candidates = [entry + 0.8 * atr_value]
+    candidates = [entry + STRATEGY["stop_swing_atr"] * atr_value]
     if highs:
         candidates.append(min(highs, key=lambda p: p))
     candidates.extend(zone.top for zone, _ in zones[:2])
-    candidates.append(max(c.high for c in entry_candles[max(0, index - 5) : index + 1]))
-    stop = max(candidates) + 0.35 * atr_value
-    if stop - entry > 4.0 * atr_value:
-        stop = entry + 3.0 * atr_value
-    if stop - entry < 0.35 * atr_value:
-        stop = entry + 0.6 * atr_value
+    candidates.append(
+        max(
+            c.high
+            for c in entry_candles[
+                max(0, index - STRATEGY["stop_recent_bars"] + 1) : index + 1
+            ]
+        )
+    )
+    stop = max(candidates) + STRATEGY["stop_buffer_atr"] * atr_value
+    if stop - entry > STRATEGY["stop_max_atr"] * atr_value:
+        stop = entry + STRATEGY["stop_fallback_atr"] * atr_value
+    if stop - entry < STRATEGY["stop_buffer_atr"] * atr_value:
+        stop = entry + STRATEGY["stop_min_atr"] * atr_value
     return stop
 
 
@@ -178,14 +300,17 @@ def run_backtest(
     structure_candles: Sequence[Candle],
     trend_candles: Sequence[Candle],
     *,
-    starting_balance: float = 1000.0,
-    risk_pct: float = 0.5,
-    leverage: int = 3,
-    min_score: float = 70.0,
-    fee_pct: float = 0.05,
-    slippage_pct: float = 0.02,
-    rr_target: float = 2.0,
-    max_hold_bars: int = 96,
+    trend_timeframe: str = str(TRADING_DEFAULTS["trend_timeframe"]),
+    structure_timeframe: str = str(TRADING_DEFAULTS["structure_timeframe"]),
+    entry_timeframe: str = str(TRADING_DEFAULTS["entry_timeframe"]),
+    starting_balance: float = float(TRADING_DEFAULTS["starting_balance"]),
+    risk_pct: float = float(TRADING_DEFAULTS["risk_pct"]),
+    leverage: int = int(TRADING_DEFAULTS["leverage"]),
+    min_score: float = float(TRADING_DEFAULTS["min_score"]),
+    fee_pct: float = float(TRADING_DEFAULTS["taker_fee_pct"]),
+    slippage_pct: float = float(TRADING_DEFAULTS["slippage_pct"]),
+    rr_target: float = float(STRATEGY["rr_target"]),
+    max_hold_bars: int = int(STRATEGY["max_hold_bars"]),
 ) -> BacktestResult:
     """Approximate, conservative vector of the live strategy. No funding, no partial fills."""
     entry_candles = list(entry_candles)
@@ -193,13 +318,17 @@ def run_backtest(
     trend_candles = list(trend_candles)
     result = BacktestResult(symbol=symbol, days=0, starting_balance=starting_balance)
     result.candles = len(entry_candles)
-    if len(entry_candles) < 100 or len(structure_candles) < 60 or len(trend_candles) < 205:
+    if (
+        len(entry_candles) < STRATEGY["backtest_min_entry_candles"]
+        or len(structure_candles) < STRATEGY["min_structure_candles"]
+        or len(trend_candles) < STRATEGY["min_trend_candles"]
+    ):
         result.warnings.append("Not enough candles for a backtest.")
         return result
 
-    e_tf = timeframe_seconds("15m")
-    s_tf = timeframe_seconds("1h")
-    t_tf = timeframe_seconds("4h")
+    e_tf = timeframe_seconds(entry_timeframe)
+    s_tf = timeframe_seconds(structure_timeframe)
+    t_tf = timeframe_seconds(trend_timeframe)
     result.data_start = entry_candles[0].dt
     result.data_end = entry_candles[-1].dt
 
@@ -207,25 +336,33 @@ def run_backtest(
     e_lows = [c.low for c in entry_candles]
     e_closes = [c.close for c in entry_candles]
     e_volumes = [c.volume for c in entry_candles]
-    e_atr = indicators.atr(e_highs, e_lows, e_closes, 14)
-    e_ema20 = indicators.ema(e_closes, 20)
-    e_vol_avg = indicators.volume_sma(e_volumes, 20)
+    e_atr = indicators.atr(e_highs, e_lows, e_closes, STRATEGY["atr_period"])
+    e_ema20 = indicators.ema(e_closes, STRATEGY["ema_fast"])
+    e_vol_avg = indicators.volume_sma(e_volumes, STRATEGY["volume_lookback"])
 
     t_closes = [c.close for c in trend_candles]
-    t_ema50 = indicators.ema(t_closes, 50)
-    t_ema200 = indicators.ema(t_closes, 200)
+    t_ema50 = indicators.ema(t_closes, STRATEGY["ema_slow"])
+    t_ema200 = indicators.ema(t_closes, STRATEGY["ema_trend"])
     t_close_times = [c.ts + t_tf for c in trend_candles]
 
     s_closes = [c.close for c in structure_candles]
-    s_ema20 = indicators.ema(s_closes, 20)
-    s_ema50 = indicators.ema(s_closes, 50)
-    s_atr = indicators.atr([c.high for c in structure_candles], [c.low for c in structure_candles], s_closes, 14)
+    s_ema20 = indicators.ema(s_closes, STRATEGY["ema_fast"])
+    s_ema50 = indicators.ema(s_closes, STRATEGY["ema_slow"])
+    s_atr = indicators.atr(
+        [c.high for c in structure_candles],
+        [c.low for c in structure_candles],
+        s_closes,
+        STRATEGY["atr_period"],
+    )
     s_close_times = [c.ts + s_tf for c in structure_candles]
     s_swings = detect_swings(structure_candles)
     s_events = detect_structure(structure_candles, s_swings)
     s_zones = _annotate_zones(
         detect_order_blocks(structure_candles, s_events)
-        + detect_fvgs(structure_candles, min_gap=(s_atr[-1] or 0.0) * 0.12),
+        + detect_fvgs(
+            structure_candles,
+            min_gap=(s_atr[-1] or 0.0) * STRATEGY["fvg_gap_structure_atr"],
+        ),
         structure_candles,
     )
 
@@ -233,9 +370,11 @@ def run_backtest(
     e_events = detect_structure(entry_candles, e_swings)
     e_zones = _annotate_zones(
         detect_order_blocks(entry_candles, e_events)
-        + detect_fvgs(entry_candles, min_gap=(e_atr[-1] or 0.0) * 0.08),
+        + detect_fvgs(
+            entry_candles, min_gap=(e_atr[-1] or 0.0) * STRATEGY["fvg_gap_entry_atr"]
+        ),
         entry_candles,
-        max_age=300,
+        max_age=STRATEGY["entry_zone_max_age_bars"],
     )
 
     equity = float(starting_balance)
@@ -249,7 +388,11 @@ def run_backtest(
         now_time = candle.ts + e_tf
         t_idx = bisect_right(t_close_times, now_time) - 1
         s_idx = bisect_right(s_close_times, now_time) - 1
-        if t_idx < 200 or s_idx < 50 or i < 60:
+        if (
+            t_idx < STRATEGY["backtest_min_trend_index"]
+            or s_idx < STRATEGY["backtest_min_structure_index"]
+            or i < STRATEGY["backtest_entry_warmup_bars"]
+        ):
             return None
         ema50 = t_ema50[t_idx]
         ema200 = t_ema200[t_idx]
@@ -263,35 +406,72 @@ def run_backtest(
         else:
             return None
 
+        regime = _regime_at(
+            trend_candles=trend_candles,
+            structure_candles=structure_candles,
+            entry_candles=entry_candles,
+            trend_tf=trend_timeframe,
+            structure_tf=structure_timeframe,
+            entry_tf=entry_timeframe,
+            trend_index=t_idx,
+            structure_index=s_idx,
+            entry_index=i,
+        )
+        if not regime.tradeable:
+            # Mirror the live adaptive layer: uncertain regimes and extreme
+            # volatility disable new entries entirely.
+            return None
+
         s_event = _last_event_before(s_events, s_idx)
         if s_event is None or s_event.direction != direction:
             return None
-        if s_idx - s_event.index > 30:
+        if s_idx - s_event.index > STRATEGY["structure_max_age_bars"]:
             return None
 
         s_atr_value = s_atr[s_idx] or 0.0
-        s_near = _active_zones(s_zones, s_idx, price, s_atr_value, direction, max_distance_atr=2.0)
+        s_near = _active_zones(
+            s_zones,
+            s_idx,
+            price,
+            s_atr_value,
+            direction,
+            max_distance_atr=STRATEGY["structure_zone_distance_atr"],
+        )
         e_event = _last_event_before(e_events, i)
         if e_event is None or e_event.direction != direction:
             return None
-        if i - e_event.index > 4:
+        if i - e_event.index > STRATEGY["trigger_max_age_bars"]:
             return None
 
         atr_value = e_atr[i] or 0.0
         ema20_value = e_ema20[i]
         if atr_value <= 0 or ema20_value is None:
             return None
-        if abs(price - ema20_value) > 2.8 * atr_value:
+        if abs(price - ema20_value) > STRATEGY["max_ema_distance_atr"] * atr_value:
             return None
-        e_near = _active_zones(e_zones, i, price, atr_value, direction, max_distance_atr=1.2)
+        e_near = _active_zones(
+            e_zones,
+            i,
+            price,
+            atr_value,
+            direction,
+            max_distance_atr=STRATEGY["entry_zone_distance_atr"],
+        )
 
+        pullback_start = max(0, i - STRATEGY["pullback_lookback"] + 1)
         if direction == 1:
             pullback_ref = e_near[0][0].top if e_near else ema20_value
-            if min(e_lows[max(0, i - 7) : i + 1]) > pullback_ref + 0.35 * atr_value:
+            if (
+                min(e_lows[pullback_start : i + 1])
+                > pullback_ref + STRATEGY["pullback_buffer_atr"] * atr_value
+            ):
                 return None
         else:
             pullback_ref = e_near[0][0].bottom if e_near else ema20_value
-            if max(e_highs[max(0, i - 7) : i + 1]) < pullback_ref - 0.35 * atr_value:
+            if (
+                max(e_highs[pullback_start : i + 1])
+                < pullback_ref - STRATEGY["pullback_buffer_atr"] * atr_value
+            ):
                 return None
 
         momentum_ok = (
@@ -300,10 +480,22 @@ def run_backtest(
             and ((s_ema20[s_idx] > s_ema50[s_idx]) if direction == 1 else (s_ema20[s_idx] < s_ema50[s_idx]))
         )
         vol_avg = e_vol_avg[i] or 0.0
-        volume_ok = vol_avg > 0 and e_volumes[i] / vol_avg >= 1.1
+        volume_ok = (
+            vol_avg > 0
+            and e_volumes[i] / vol_avg >= STRATEGY["volume_multiplier"]
+        )
 
-        score = 25 + (10 if momentum_ok else 0) + 20 + 15 + (15 if s_near else 0) + (10 if e_near else 0) + (5 if volume_ok else 0)
-        if score < min_score:
+        score = (
+            STRATEGY["score_trend"]
+            + (STRATEGY["score_momentum"] if momentum_ok else 0)
+            + STRATEGY["score_structure"]
+            + STRATEGY["score_trigger"]
+            + (STRATEGY["score_structure_zone"] if s_near else 0)
+            + (STRATEGY["score_entry_zone"] if e_near else 0)
+            + (STRATEGY["score_volume"] if volume_ok else 0)
+        )
+        effective_min_score = min_score + (5.0 if regime.volatility == "high" else 0.0)
+        if score < effective_min_score:
             return None
 
         if direction == 1:
@@ -319,11 +511,33 @@ def run_backtest(
             "score": score,
             "stop": stop,
             "take_profit": price + direction * rr_target * risk_distance,
+            "regime": regime,
+            "risk_multiplier": regime.risk_multiplier,
         }
 
-    i = 59
+    i = STRATEGY["backtest_min_entry_index"]
     while i < len(entry_candles) - 1:
         setup = signal_at(i)
+        if setup is None:
+            # No trend/pullback setup: let the regime-based adaptive layer
+            # evaluate its breakout / mean-reversion candidates.
+            candle_now = entry_candles[i]
+            adaptive_trend_index = bisect_right(t_close_times, candle_now.ts + e_tf) - 1
+            adaptive_structure_index = bisect_right(s_close_times, candle_now.ts + s_tf) - 1
+            setup = _adaptive_setup_at(
+                symbol=symbol,
+                trend_candles=trend_candles,
+                structure_candles=structure_candles,
+                entry_candles=entry_candles,
+                trend_tf=trend_timeframe,
+                structure_tf=structure_timeframe,
+                entry_tf=entry_timeframe,
+                trend_index=adaptive_trend_index,
+                structure_index=adaptive_structure_index,
+                entry_index=i,
+                min_score=min_score,
+                rr_target=rr_target,
+            )
         if setup is None:
             i += 1
             continue
@@ -342,10 +556,12 @@ def run_backtest(
             continue
 
         risk_distance = abs(entry - stop)
-        risk_amount = equity * risk_pct / 100.0
+        risk_amount = equity * risk_pct / 100.0 * float(setup.get("risk_multiplier") or 1.0)
         qty = risk_amount / risk_distance
-        qty = min(qty, equity * leverage * 0.95 / entry)
-        if qty <= 0 or qty * entry < 5:
+        qty = min(
+            qty, equity * leverage * RISK_GUARDRAILS["leverage_notional_factor"] / entry
+        )
+        if qty <= 0 or qty * entry < STRATEGY["backtest_min_notional_usdt"]:
             i += 1
             continue
 

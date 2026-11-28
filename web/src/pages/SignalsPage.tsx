@@ -21,8 +21,10 @@ import {
   compactStructure,
   compactTrend,
   fmtFullDateTime,
+  fmtPct,
   fmtPrice,
   fmtTime,
+  regimeTone,
   scoreTone,
   trendTone,
 } from "../lib/format";
@@ -126,7 +128,7 @@ export function SignalsPage() {
     stop: signal.stop,
     takeProfit: signal.take_profit,
     rr: signal.rr,
-    strategy: `${compactTrend(signal.htf_trend)} · ${signal.structure_timeframe}`,
+    strategy: signal.strategy || `${compactTrend(signal.htf_trend)} · ${signal.structure_timeframe}`,
     timeframe: signal.entry_timeframe,
   }));
 
@@ -322,6 +324,21 @@ export function SignalsPage() {
                           <span className="text-slate-500">R:R</span>
                           <span className="num text-slate-300">{selected.rr.toFixed(2)}</span>
                         </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-500">Strategy</span>
+                          <Badge tone="violet" title={selected.strategy ?? "Adaptive confluence"}>
+                            {selected.strategy || "SMC confluence"}
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-500">Regime</span>
+                          <Badge tone={regimeTone(selected.regime)} title={selected.regime}>
+                            {selected.regime || "uncertain"}
+                          </Badge>
+                          <span className="num text-[10px] text-slate-400">
+                            {fmtPct(selected.regime_confidence)}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -420,6 +437,8 @@ export function SignalsPage() {
                     <th className="px-4 py-2.5 text-left font-semibold">HTF trend</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Structure</th>
                     <th className="px-4 py-2.5 text-right font-semibold">Score</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Strategy</th>
+                    <th className="px-4 py-2.5 text-left font-semibold">Regime</th>
                     <th className="px-4 py-2.5 text-left font-semibold">Status</th>
                     <th className="px-4 py-2.5 text-left font-semibold sm:px-5">Reason</th>
                   </tr>
@@ -456,6 +475,16 @@ export function SignalsPage() {
                         >
                           {scan.score.toFixed(1)}
                         </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <Badge tone="violet" title={scan.strategy ?? "Adaptive"}>
+                          {scan.strategy || "—"}
+                        </Badge>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <Badge tone={regimeTone(scan.regime)} title={scan.regime}>
+                          {scan.regime || "uncertain"}
+                        </Badge>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <Badge

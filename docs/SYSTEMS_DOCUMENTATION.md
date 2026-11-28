@@ -66,7 +66,7 @@ The primary conclusion of this review is:
 | Observability | Job history, metrics, Prometheus, logs | Implemented | `app/routers/versioned_api.py` |
 | Backups | Online SQLite backup with retention | Implemented | `app/services/backup.py` |
 | AI signal endpoint | LLM-generated signal API | Placeholder; returns 501 | `app/routers/versioned_api.py` |
-| Calendar filter | Month-end/weekday trading rules | **Not implemented**; proposal in §8 | — |
+| Calendar filter | Month-end/weekday trading rules | **Not implemented**; proposal in §7 | — |
 | Exchange-side stops | Resting SL/TP on MEXC | **Not implemented** | — |
 | Funding/liquidation model | Accurate perp accounting in backtests | **Not implemented** | — |
 
@@ -417,6 +417,11 @@ The backtester replays the same 4H/1H/15M rules with these approximations:
 - ignores funding, liquidation, partial fills, queue position, and exchange
   outages.
 
+The backtester now mirrors the live adaptive layer: it applies the market-regime
+gate, the high-volatility confluence-score adjustment, volatility risk scaling, and
+the regime-based breakout / mean-reversion entry candidates when the trend engine has
+no qualified setup. It still ignores funding, partial fills, and queue position.
+
 It is useful for rejecting bad ideas, not for proving a live edge.
 
 ### 5.8 Operations, backup, and observability
@@ -635,9 +640,148 @@ size and hide the real edge.
 
 ---
 
-## 8. Which strategy should be added? (the “most profitable” question)
+## 8. Adaptive trading strategy
 
-### 8.1 There is no universal most-profitable strategy
+The full design for the Adaptive Trading Strategy Engine is maintained in
+[`adaptive_trading_strategy.md`](../adaptive_trading_strategy.md) at the
+repository root. The consolidated version below is the current-systems
+documentation for the adaptive strategy layer that now ships in the codebase.
+
+### 8.1 Goal
+
+Implement a professional, modular Adaptive Trading Strategy Engine in the existing MONey Machine system.
+
+### 8.2 Strategies
+
+Implement and integrate:
+
+1. Multi-Timeframe Trend Following
+2. Trend Pullback
+3. Breakout Trading
+4. Momentum Confirmation
+5. Mean Reversion
+6. Support and Resistance / Market Structure
+7. Volatility-Adaptive Trading
+
+### 8.3 Market Regime Detection
+
+Classify the market into:
+
+- Trending Bullish
+- Trending Bearish
+- Ranging
+- Breakout
+- High Volatility
+- Low Volatility
+- Uncertain / No Trade
+
+Use existing indicators and market data where available. Avoid unnecessary duplicate systems.
+
+### 8.4 Strategy Selection
+
+Automatically select strategies based on market regime.
+
+- Trending markets: Trend Following and Pullback
+- Breakout conditions: Breakout Strategy
+- Ranging markets: Mean Reversion
+- Strong momentum: Momentum Confirmation
+- High-risk markets: Reduce risk or disable new entries
+- Uncertain markets: No trade
+
+### 8.5 Signal Scoring
+
+Create a configurable signal scoring system based on:
+
+- Multi-timeframe trend
+- EMA alignment
+- RSI
+- ADX
+- Volume
+- Momentum
+- Support/resistance
+- Breakout confirmation
+- Market regime
+- Risk/reward
+
+Reject conflicting, weak, or unsafe signals.
+
+### 8.6 Risk Management
+
+Integrate with the existing risk engine.
+
+- Dynamic position sizing
+- ATR-based stop loss
+- Configurable take profit
+- Trailing stop
+- Daily loss limit
+- Maximum open positions
+- Portfolio exposure limits
+- Consecutive loss cooldown
+- Spread and liquidity checks
+- Volatility risk adjustments
+- Kill switch
+
+### 8.7 Dashboard
+
+Add strategy visibility to the existing dashboard:
+
+- Active strategy
+- Detected market regime
+- Signal score
+- Strategy confidence
+- Buy/Sell/No Trade signal
+- Entry price
+- Stop loss
+- Take profit
+- Risk amount
+- Risk/reward
+- Reasons for the signal
+- Reasons for rejection
+- Strategy performance
+- Win rate
+- Profit factor
+- Maximum drawdown
+- Expectancy
+
+### 8.8 Strategy Testing
+
+Before enabling live trading:
+
+- Test each strategy independently.
+- Backtest multiple markets and timeframes.
+- Include fees, spreads, slippage and funding costs where applicable.
+- Avoid look-ahead bias.
+- Use out-of-sample testing.
+- Run walk-forward testing.
+- Compare strategies against benchmarks.
+- Test different market regimes.
+- Run paper trading.
+- Keep live trading disabled until the strategy passes configurable validation requirements.
+
+### 8.9 Implementation Requirements
+
+First audit the existing codebase and reuse the existing trading engine, indicators, market data, risk management, order execution, database, Telegram bots, dashboard, and backtesting functionality.
+
+Do not rewrite the entire system.
+
+Implement incrementally, with configurable strategy parameters, tests, logging, and a clear explanation of the changes.
+
+Paper trading must remain the default mode. Never promise profitability or automatically enable live trading.
+
+### 8.10 Current implementation status
+
+The adaptive layer is implemented and wired into the trading engine:
+
+- `app/strategy/regime.py` classifies the market into trending, breakout, ranging, high/low volatility, or uncertain regimes from closed candles using the existing indicators.
+- `app/strategy/adaptive.py` wraps the existing multi-timeframe SMC analyzer, adds regime-aware candidate selection, confidence scoring, and risk multipliers.
+- The SMC trend-continuation engine remains the primary live entry engine.
+- Breakout and mean-reversion candidates are paper-only by default; they are allowed through the adaptive layer when the regime and configuration allow it.
+- Strategy selection, signal rejection, risk scaling, and dashboard reporting use the same regime and confidence state.
+- The backtester (`app/strategy/backtest.py`) now applies the same regime gate, volatility scaling, and adaptive candidate selection.
+
+## 9. Which strategy should be added? (the “most profitable” question)
+
+### 9.1 There is no universal most-profitable strategy
 
 “Most profitable” depends on:
 
@@ -655,7 +799,7 @@ A strategy with a 70% win rate can lose money if losses are larger than wins. A
 backtest can be highly profitable and still fail live because of overfitting,
 slippage, or a regime change.
 
-### 8.2 Recommendation for this system
+### 9.2 Recommendation for this system
 
 **Keep the current trend-continuation architecture, but improve the regime,
 volatility, and exit logic before adding a new entry indicator.**
@@ -716,7 +860,7 @@ and can be run as a separate book. A range/mean-reversion module is possible, bu
 it has different tail-risk and regime requirements and should not share the same
 risk budget without separate controls.
 
-### 8.3 If you insist on one named “best” strategy
+### 9.3 If you insist on one named “best” strategy
 
 For a retail crypto futures account, the most defensible **research family** is:
 
@@ -737,7 +881,7 @@ momentum effect statistically insignificant after costs and after 2020. That is
 exactly why this document does **not** call it guaranteed or “most profitable.”
 It is the best-supported family to test, not a promise.
 
-### 8.4 Acceptance criteria before adding a new strategy or overlay
+### 9.4 Acceptance criteria before adding a new strategy or overlay
 
 A variant is worth keeping only if:
 
@@ -752,7 +896,7 @@ A variant is worth keeping only if:
 - the logic is simple enough to explain and monitor;
 - the live/paper difference is measured, not assumed.
 
-### 8.5 What not to do
+### 9.5 What not to do
 
 - Do not optimize the confluence threshold on the same data used to judge it.
 - Do not add many calendar filters and pick the best-looking combination.
@@ -763,9 +907,9 @@ A variant is worth keeping only if:
 
 ---
 
-## 9. Operations
+## 10. Operations
 
-### 9.1 Configuration layers
+### 10.1 Configuration layers
 
 - `.env`: secrets, host/port, database URL, Telegram token, MEXC keys, live
   master switch, scheduler cadence, JWT secret, backup settings.
@@ -774,7 +918,7 @@ A variant is worth keeping only if:
 - The dashboard and Telegram edit the database settings; restart is not required
   for strategy/risk changes, but environment changes require a restart.
 
-### 9.2 Safe operating sequence
+### 10.2 Safe operating sequence
 
 1. Run in paper mode.
 2. Confirm market data and scans.
@@ -787,7 +931,7 @@ A variant is worth keeping only if:
 9. Use a sub-account, isolated margin, one-way mode, and no withdrawal key.
 10. Keep a written stop-trading rule (for example, −10% account drawdown).
 
-### 9.3 Emergency actions
+### 10.3 Emergency actions
 
 - Pause: stops new entries; existing positions remain managed.
 - Kill switch: closes all positions and pauses.
@@ -796,7 +940,7 @@ A variant is worth keeping only if:
 - After an incident, reconcile the local journal against the exchange before
   resuming.
 
-### 9.4 Backups
+### 10.4 Backups
 
 Run:
 
@@ -809,9 +953,9 @@ configured retention period. Copy backups off the host.
 
 ---
 
-## 10. Security model and limitations
+## 11. Security model and limitations
 
-### 10.1 Controls present
+### 11.1 Controls present
 
 - Password hashing with bcrypt.
 - Cookie-based sessions; CSRF/origin protections for state-changing API paths.
@@ -826,7 +970,7 @@ configured retention period. Copy backups off the host.
 - Telegram widget uses HMAC verification with the bot token and a freshness
   window.
 
-### 10.2 Important limitations
+### 11.2 Important limitations
 
 1. **Software stops** — if the process/VPS/network dies, there is no resting
    exchange stop.
@@ -853,7 +997,7 @@ configured retention period. Copy backups off the host.
 
 ---
 
-## 11. Testing and verification
+## 12. Testing and verification
 
 Current project checks:
 
@@ -878,7 +1022,7 @@ Recommended research checks:
 
 ---
 
-## 12. Source map
+## 13. Source map
 
 | Concern | File |
 |---|---|
@@ -886,6 +1030,8 @@ Recommended research checks:
 | Environment settings | `app/config.py` |
 | Database models | `app/models.py` |
 | Strategy score and gates | `app/strategy/confluence.py` |
+| Market-regime detection | `app/strategy/regime.py` |
+| Adaptive strategy layer | `app/strategy/adaptive.py` |
 | BOS/CHoCH, OB, FVG | `app/strategy/structure.py` |
 | Indicators | `app/strategy/indicators.py` |
 | Backtest | `app/strategy/backtest.py` |
@@ -904,7 +1050,7 @@ Recommended research checks:
 
 ---
 
-## 13. Glossary
+## 14. Glossary
 
 - **ATR** — Average True Range; a volatility measure.
 - **BOS** — Break of Structure; continuation break of a confirmed swing.
@@ -924,7 +1070,7 @@ Recommended research checks:
 
 ---
 
-## 14. References and further reading
+## 15. References and further reading
 
 Calendar and seasonality:
 

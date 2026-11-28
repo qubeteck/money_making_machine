@@ -12,6 +12,7 @@ import {
   fmtTime,
   humanize,
   pnlClass,
+  regimeTone,
   scoreTone,
   sideLabel,
   trendTone,
@@ -35,6 +36,8 @@ export interface MarketRow {
   price: number;
   trend: string;
   structure: string;
+  strategy?: string;
+  regime?: string;
   score: number;
   status: string;
   reason?: string;
@@ -60,6 +63,7 @@ export function MarketsTable({ rows }: { rows: MarketRow[] }) {
             <th className="px-4 py-2.5 text-left font-semibold sm:px-5">Instrument</th>
             <th className="px-4 py-2.5 text-right font-semibold">Price</th>
             <th className="px-4 py-2.5 text-right font-semibold">Bias</th>
+            <th className="px-4 py-2.5 text-right font-semibold">Regime</th>
             <th className="px-4 py-2.5 text-right font-semibold">Confluence</th>
             <th className="px-4 py-2.5 text-right font-semibold sm:px-5">Status</th>
           </tr>
@@ -89,6 +93,11 @@ export function MarketsTable({ rows }: { rows: MarketRow[] }) {
                 >
                   {compactStructure(row.structure)}
                 </div>
+              </td>
+              <td className="px-4 py-3 text-right">
+                <Badge tone={regimeTone(row.regime)} title={row.regime}>
+                  {row.regime || "—"}
+                </Badge>
               </td>
               <td className="px-4 py-3 text-right">
                 <div className="ml-auto w-20">

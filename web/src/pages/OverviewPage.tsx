@@ -149,6 +149,8 @@ export function OverviewPage() {
     price: scan.price,
     trend: scan.trend,
     structure: scan.structure,
+    strategy: scan.strategy,
+    regime: scan.regime,
     score: scan.score,
     status: scan.status,
     reason: scan.reason,
@@ -181,9 +183,15 @@ export function OverviewPage() {
     stop: signal.stop,
     takeProfit: signal.take_profit,
     rr: signal.rr,
-    strategy: `${compactTrend(signal.htf_trend)} · ${signal.structure_timeframe}`,
+    strategy: signal.strategy || `${compactTrend(signal.htf_trend)} · ${signal.structure_timeframe}`,
     timeframe: signal.entry_timeframe,
   }));
+
+  const latestSignal = data.signals[0];
+  const activeStrategy = latestSignal?.strategy || "Adaptive";
+  const marketRegime = latestSignal?.regime || "uncertain";
+  const regimeConfidence = latestSignal?.regime_confidence ?? 0;
+  const signalConfidence = latestSignal?.confidence ?? latestSignal?.score ?? 0;
 
   return (
     <div className="space-y-5">
@@ -200,7 +208,7 @@ export function OverviewPage() {
           </>
         }
         title="Trading overview"
-        description="Multi-timeframe confluence: 4H trend filter, 1H structure and 15M execution trigger. Paper mode is the default."
+        description="Multi-timeframe confluence: 4H trend filter, 1H structure and 15M execution trigger, retuned per market regime. Paper mode is the default."
         actions={
           <>
             <SyncLabel updatedAt={lastUpdated} loading={loading} />
@@ -303,10 +311,14 @@ export function OverviewPage() {
         <Card>
           <CardHeader
             title="Risk guardrails"
-            description="Hard limits enforced before every order."
+            description="Hard limits and adaptive regime sizing enforced before every order."
             icon={Gauge}
           />
           <div className="px-4 py-2">
+            <KeyValue label="Active strategy" value={activeStrategy} />
+            <KeyValue label="Market regime" value={marketRegime} />
+            <KeyValue label="Regime confidence" value={fmtPct(regimeConfidence)} />
+            <KeyValue label="Signal confidence" value={fmtPct(signalConfidence)} />
             <KeyValue label="Risk per trade" value={fmtPct(settings.risk_pct)} />
             <KeyValue label="Daily loss stop" value={fmtPct(settings.max_daily_loss_pct)} />
             <KeyValue

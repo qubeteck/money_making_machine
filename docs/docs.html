@@ -49,7 +49,13 @@
   }
   html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-  body { @apply bg-paper text-ink font-sans antialiased; }
+  body { 
+    background: rgb(var(--paper) / 1); 
+    color: rgb(var(--ink) / 1); 
+    font-family: sans-serif; 
+    -webkit-font-smoothing: antialiased; 
+    -moz-osx-font-smoothing: antialiased; 
+  }
 
   @layer components {
     .doc h2 { @apply font-display text-3xl font-bold tracking-tight mt-16 mb-4 pt-8 border-t border-line; }
@@ -515,6 +521,151 @@ notional    = qty × entry</code></pre>
     </section>
 
     <!-- 8 -->
+
+    <section id="adaptive-strategy">
+      <h2>Adaptive trading strategy</h2>
+      <p>The full design for the Adaptive Trading Strategy Engine is maintained in the repository root <code>adaptive_trading_strategy.md</code>. The consolidated version below is the current-systems documentation for the adaptive strategy layer that now ships in the codebase.</p>
+
+      <h3>Goal</h3>
+      <p>Implement a professional, modular Adaptive Trading Strategy Engine in the existing MONey Machine system.</p>
+
+      <h3>Strategies</h3>
+      <p>Implement and integrate:</p>
+      <ol>
+        <li>Multi-Timeframe Trend Following</li>
+        <li>Trend Pullback</li>
+        <li>Breakout Trading</li>
+        <li>Momentum Confirmation</li>
+        <li>Mean Reversion</li>
+        <li>Support and Resistance / Market Structure</li>
+        <li>Volatility-Adaptive Trading</li>
+      </ol>
+
+      <h3>Market regime detection</h3>
+      <p>Classify the market into:</p>
+      <ul>
+        <li>Trending Bullish</li>
+        <li>Trending Bearish</li>
+        <li>Ranging</li>
+        <li>Breakout</li>
+        <li>High Volatility</li>
+        <li>Low Volatility</li>
+        <li>Uncertain / No Trade</li>
+      </ul>
+      <p>Use existing indicators and market data where available. Avoid unnecessary duplicate systems.</p>
+
+      <h3>Strategy selection</h3>
+      <p>Automatically select strategies based on market regime.</p>
+      <ul>
+        <li>Trending markets: Trend Following and Pullback</li>
+        <li>Breakout conditions: Breakout Strategy</li>
+        <li>Ranging markets: Mean Reversion</li>
+        <li>Strong momentum: Momentum Confirmation</li>
+        <li>High-risk markets: Reduce risk or disable new entries</li>
+        <li>Uncertain markets: No trade</li>
+      </ul>
+
+      <h3>Signal scoring</h3>
+      <p>Create a configurable signal scoring system based on multi-timeframe trend, EMA alignment, RSI, ADX, volume, momentum, support/resistance, breakout confirmation, market regime, and risk/reward. Reject conflicting, weak, or unsafe signals.</p>
+
+      <h3>Risk management</h3>
+      <ul>
+        <li>Dynamic position sizing</li>
+        <li>ATR-based stop loss</li>
+        <li>Configurable take profit</li>
+        <li>Trailing stop</li>
+        <li>Daily loss limit</li>
+        <li>Maximum open positions</li>
+        <li>Portfolio exposure limits</li>
+        <li>Consecutive loss cooldown</li>
+        <li>Spread and liquidity checks</li>
+        <li>Volatility risk adjustments</li>
+        <li>Kill switch</li>
+      </ul>
+
+      <h3>Dashboard</h3>
+      <p>Add strategy visibility to the existing dashboard:</p>
+      <ul>
+        <li>Active strategy</li>
+        <li>Detected market regime</li>
+        <li>Signal score</li>
+        <li>Strategy confidence</li>
+        <li>Buy/Sell/No Trade signal</li>
+        <li>Entry price, stop loss, take profit</li>
+        <li>Risk amount, risk/reward</li>
+        <li>Reasons for the signal / reasons for rejection</li>
+        <li>Strategy performance: win rate, profit factor, maximum drawdown, expectancy</li>
+      </ul>
+
+      <h3>Strategy testing</h3>
+      <ol>
+        <li>Test each strategy independently.</li>
+        <li>Backtest multiple markets and timeframes.</li>
+        <li>Include fees, spreads, slippage and funding costs where applicable.</li>
+        <li>Avoid look-ahead bias; use out-of-sample testing and walk-forward testing.</li>
+        <li>Run paper trading. Keep live trading disabled until validation passes.</li>
+      </ol>
+
+      <h3>Implementation requirements</h3>
+      <p>First audit the existing codebase and reuse the existing trading engine, indicators, market data, risk management, order execution, database, Telegram bots, dashboard, and backtesting functionality. Do not rewrite the entire system. Implement incrementally, with configurable strategy parameters, tests, logging, and a clear explanation of the changes. Paper trading must remain the default mode; never promise profitability or automatically enable live trading.</p>
+
+      <h3>Current implementation status</h3>
+      <ul>
+        <li><code>app/strategy/regime.py</code> classifies the market into trending, breakout, ranging, high/low volatility, or uncertain regimes from closed candles.</li>
+        <li><code>app/strategy/adaptive.py</code> wraps the existing multi-timeframe SMC analyser and adds regime-aware candidate selection, confidence scoring, and risk multipliers.</li>
+        <li>The SMC trend-continuation engine remains the primary live entry engine.</li>
+        <li>Breakout and mean-reversion candidates are paper-only by default; they are allowed through the adaptive layer when the regime and configuration allow it.</li>
+        <li>The backtester now applies the same regime gate, volatility scaling, and adaptive candidate selection.</li>
+      </ul>
+    </section>
+
+    <!-- 9 -->
+
+    <section id="additional-markets">
+      <h2>Additional market recommendations</h2>
+      <h3>Purpose</h3>
+      <p>The current execution layer is crypto-derivatives-only: MEXC perpetual futures (and optionally Binance, Bybit, Pepperstone, or cTrader via ccxt). The goal of the additional-markets document is to make the current market scope explicit and provide a phased, non-breaking roadmap for adding more market families.</p>
+
+      <h3>Current market scope</h3>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Asset class</th><th>Exchange / data source</th><th>Execution adapter</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>Crypto perpetual futures (USDT-M)</td><td>MEXC (primary) via ccxt</td><td><span class="badge badge-ok">Implemented</span></td><td>Live &amp; paper; core of the system</td></tr>
+          <tr><td>Spot BTC/ETH/alt-coin price data</td><td>Binance, Bybit via <code>app/services/market.py</code></td><td>Read-only market data</td><td>Used for scanner price feeds only</td></tr>
+          <tr><td>Forex / CFD rate data</td><td>Pepperstone / cTrader via ccxt</td><td>Read-only market data</td><td>No execution adapter</td></tr>
+          <tr><td>Stocks / ETFs</td><td>None (planned)</td><td><span class="badge badge-bad">None</span></td><td>Will require a new broker adapter</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Recommended additions — phased plan</h3>
+      <h4>Phase 1 — ETFs and Funds (highest priority)</h4>
+      <p>Add broker adapters (e.g. Alpaca / Interactive Brokers) that expose position methods. Operate in paper mode by default; live keys require operator approval. Reuse the existing risk engine and backtest gate.</p>
+      <h4>Phase 2 — Forex and CFD brokers</h4>
+      <p>Add FX majors and index CFDs (EUR/USD, GBP/USD, USD/JPY, US500, DE40). Reuse the same stop / take-profit logic; add an FX session filter.</p>
+      <h4>Phase 3 — Spot crypto and options (future)</h4>
+      <p>Spot execution needs a separate spot broker (market / limit / post-only order types). Options are a separate exercise and should not share the futures stop-loss logic.</p>
+
+      <h3>Architecture checklist for any new market</h3>
+      <ol>
+        <li>Broker adapter with position methods.</li>
+        <li>Instrument classification (<code>etf</code>, <code>forex</code>, etc.).</li>
+        <li>Market data extension for the new venue.</li>
+        <li>Risk guardrails via <code>app/trading_config.py</code>.</li>
+        <li>Dashboard / API / Telegram / risk integration.</li>
+        <li>Backtest gate before any live use.</li>
+        <li>Paper-only gate by default.</li>
+      </ol>
+
+      <h3>TL;DR — What to do today</h3>
+      <ol>
+        <li>Read the current docs: <code>adaptive_trading_strategy.md</code>, <code>Additional_Markets_Recommendations.md</code>, <code>FULL_SYSTEM_UPDATE_PLAN.md</code>.</li>
+        <li>Run the daily backtest gate to confirm the core SMC strategy is healthy.</li>
+        <li>For ETFs, spin up a new broker adapter (e.g. Alpaca) following <code>app/brokers/mexc.py</code>; set instrument type; keep paper mode.</li>
+        <li>Do not enable live execution for any new market until paper trading, backtests, and operator approval are complete.</li>
+      </ol>
+    </section>
+
+    <!-- 10 -->
     <section id="roadmap">
       <h2>Strategy roadmap</h2>
       <h3>There is no universal most-profitable strategy</h3>
@@ -564,7 +715,7 @@ notional    = qty × entry</code></pre>
       </div>
     </section>
 
-    <!-- 9 -->
+    <!-- 11 -->
     <section id="operations">
       <h2>Operations</h2>
       <h3>Configuration layers</h3>
@@ -601,7 +752,7 @@ notional    = qty × entry</code></pre>
       <p>The scheduler also backs up daily when enabled and prunes old files by the configured retention period. Copy backups off the host.</p>
     </section>
 
-    <!-- 10 -->
+    <!-- 12 -->
     <section id="security">
       <h2>Security and limitations</h2>
       <h3>Controls present</h3>
@@ -632,7 +783,7 @@ notional    = qty × entry</code></pre>
       </ol>
     </section>
 
-    <!-- 11 -->
+    <!-- 13 -->
     <section id="testing">
       <h2>Testing and verification</h2>
       <h3>Project checks</h3>
@@ -653,7 +804,7 @@ npm run build</code></pre>
       </ul>
     </section>
 
-    <!-- 12 -->
+    <!-- 14 -->
     <section id="sourcemap">
       <h2>Source map</h2>
       <div class="tablewrap"><table>
@@ -682,7 +833,7 @@ npm run build</code></pre>
       </table></div>
     </section>
 
-    <!-- 13 -->
+    <!-- 15 -->
     <section id="glossary">
       <h2>Glossary</h2>
       <dl class="max-w-[70ch] divide-y divide-line">
@@ -701,7 +852,7 @@ npm run build</code></pre>
       </dl>
     </section>
 
-    <!-- 14 -->
+    <!-- 16 -->
     <section id="references">
       <h2>References</h2>
       <h3>Calendar and seasonality</h3>
