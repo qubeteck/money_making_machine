@@ -233,6 +233,30 @@ def last_event(events: Sequence[StructureEvent]) -> StructureEvent | None:
     return events[-1] if events else None
 
 
+def last_aligned_event(
+    events: Sequence[StructureEvent],
+    direction: int,
+    max_age_bars: int,
+    candle_count: int,
+) -> StructureEvent | None:
+    """Return the newest event in *direction* that is not older than *max_age_bars*.
+
+    A counter-trend event printed after the aligned one is deliberately ignored
+    here.  During a pullback that event is expected context, not an automatic
+    invalidation; callers can still apply a confidence penalty or a separate
+    invalidation rule.
+    """
+    for event in reversed(events):
+        if event.direction != direction:
+            continue
+        age = candle_count - 1 - event.index
+        if age <= max_age_bars:
+            return event
+        # Events are chronological, so every older aligned event is even older.
+        return None
+    return None
+
+
 def structure_label(events: Sequence[StructureEvent], candles: Sequence[Candle]) -> str:
     event = last_event(events)
     if event is None:

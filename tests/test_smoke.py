@@ -56,6 +56,8 @@ def test_health() -> None:
     body = response.json()
     assert body["ok"] is True
     assert body["database"] is True
+    assert "last_scan_at" in body
+    assert "scan_age_seconds" in body
 
 
 def test_security_headers() -> None:
@@ -264,6 +266,25 @@ def test_settings_form_update_and_validation() -> None:
         restore = {key: original[key] for key in settings_keys}
         restored = client.put("/api/v1/settings", json=restore)
         assert restored.status_code == 200
+
+
+def test_user_settings_resolve_to_engine_singleton() -> None:
+    from app.db import SessionLocal
+    from app.dependencies import get_user_settings
+    from app.services.settings import get_bot_settings, update_bot_settings
+
+    db = SessionLocal()
+    try:
+        engine_row = get_bot_settings(db)
+        legacy_row = get_user_settings(db, 424242)
+        assert legacy_row.id == engine_row.id == 1
+
+        # A legacy per-user write must not reassign the singleton row.
+        row = update_bot_settings(db, {}, user_subject=424242)
+        assert row.id == 1
+        assert row.user_id is None
+    finally:
+        db.close()
 
 
 def test_settings_api_update_and_validation() -> None:

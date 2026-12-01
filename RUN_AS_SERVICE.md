@@ -126,7 +126,8 @@ sudo systemctl status money-machine
 
 # 2. Test the health endpoint (via nginx)
 curl -sS https://ids.diredawa.et/trading/api/health
-# Expected: {"ok": true, "database": true, "scheduler": true, ...}
+# Expected: {"ok": true, "database": true, "scheduler": true,
+#            "last_scan_at": "...", "scan_age_seconds": 12, ...}
 
 # 3. Check the dashboard loads
 curl -sS -o /dev/null -w "%{http_code}" https://ids.diredawa.et/trading/
@@ -136,6 +137,57 @@ curl -sS -o /dev/null -w "%{http_code}" https://ids.diredawa.et/trading/
 curl -sS -o /dev/null -w "main=%{http_code}\n" https://ids.diredawa.et/
 # Expected: 200 (your port 3000 system)
 ```
+
+---
+
+## Heartbeat / watchdog
+
+`Restart=always` only helps while the service manager is alive.  The health
+endpoint now exposes `last_scan_at` and `scan_age_seconds`, and the repository
+includes an external watchdog:
+
+```bash
+cd /opt/money_machine
+.venv/bin/python scripts/watchdog.py \
+  --url http://127.0.0.1:8000/health \
+  --max-age 1800
+```
+
+Run it every five minutes with a systemd timer:
+
+```ini
+# /etc/systemd/system/money-machine-watchdog.service
+[Unit]
+Description=Money Machine scan heartbeat check
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/money_machine
+ExecStart=/opt/money_machine/.venv/bin/python scripts/watchdog.py --max-age 1800
+```
+
+```ini
+# /etc/systemd/system/money-machine-watchdog.timer
+[Unit]
+Description=Run the Money Machine watchdog every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now money-machine-watchdog.timer
+```
+
+The script exits non-zero when the API is unreachable, the scheduler is
+stopped, or no scan has completed within the threshold.  Wire that exit code
+into your existing alerting (for example, a systemd `OnFailure=` unit or your
+monitoring agent).
 
 ---
 

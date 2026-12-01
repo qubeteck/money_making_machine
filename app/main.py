@@ -767,9 +767,23 @@ async def security_and_auth(request: Request, call_next):
 @app.get("/health", response_model=HealthResponse)
 async def health(request: Request):
     db_ok = True
+    last_scan_at: str | None = None
+    scan_age_seconds: int | None = None
     try:
         with session_scope() as db:
             db.execute(text("SELECT 1"))
+            from app.services.settings import get_bot_settings
+
+            settings_row = get_bot_settings(db)
+            last_scan = settings_row.last_scan_at
+            if last_scan is not None:
+                if last_scan.tzinfo is None:
+                    last_scan = last_scan.replace(tzinfo=timezone.utc)
+                last_scan_at = last_scan.isoformat()
+                scan_age_seconds = max(
+                    0,
+                    int((datetime.now(timezone.utc) - last_scan).total_seconds()),
+                )
     except Exception:
         db_ok = False
     scheduler = getattr(request.app.state, "scheduler", None)
@@ -781,6 +795,8 @@ async def health(request: Request):
         "uptime_seconds": int((datetime.now(timezone.utc) - started_at).total_seconds())
         if started_at
         else None,
+        "last_scan_at": last_scan_at,
+        "scan_age_seconds": scan_age_seconds,
         "time": datetime.now(timezone.utc).isoformat(),
     }
 

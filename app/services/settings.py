@@ -217,25 +217,23 @@ def symbols_text(value: str) -> str:
 def update_bot_settings(
     db: Session, form: Mapping[str, Any], user_subject: int | None = None
 ) -> BotSetting:
-    """Apply a partial settings update.
+    """Apply a partial update to the singleton settings row.
 
     Blank numeric fields keep their current value so an incomplete form cannot
     wipe the risk configuration. Symbols are required because an empty list
     would silently stop the scanner.
 
-    If *user_subject* is provided (the authenticated user's ID), the returned
-    BotSetting row gets ``user_id`` set so that per-user settings are isolated.
-    When *user_subject* is ``None`` the existing single-row behaviour is preserved.
+    ``user_subject`` is accepted for backwards compatibility but ignored.  The
+    engine, scheduler and REST API all read ``BotSetting`` row 1, so writing a
+    per-user row would create settings the engine never sees.
     """
     row = get_bot_settings(db)
-    return _apply_settings(row, form, user_subject)
+    return _apply_settings(row, form)
 
 
 def _apply_settings(
-    row: BotSetting, form: Mapping[str, Any], user_subject: int | None = None
+    row: BotSetting, form: Mapping[str, Any]
 ) -> BotSetting:
-    row.user_id = user_subject
-
     row.symbols = _symbols(form, row.symbols)
     row.trend_timeframe = _timeframe(
         form, "trend_timeframe", row.trend_timeframe, "Trend timeframe"

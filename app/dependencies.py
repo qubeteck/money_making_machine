@@ -46,27 +46,14 @@ def get_current_user(request: Request) -> CurrentUser:
     )
 
 
-def get_user_settings(db: Session, user_id: int | None):
-    """Return the BotSetting row for *user_id*, or the global (single) row when
-    ``user_id`` is ``None``.  This lets a SaaS deployment have one settings row
-    per authenticated user while keeping the existing single‑row behaviour for
-    local/development use."""
-    from app.models import BotSetting
+def get_user_settings(db: Session, user_id: int | None = None):
+    """Compatibility shim for the legacy per-user settings lookup.
 
-    if user_id is not None:
-        row = db.query(BotSetting).filter(BotSetting.user_id == user_id).one_or_none()
-        if row is not None:
-            return row
-        # create a new row tied to this user
-        new_row = BotSetting(user_id=user_id)
-        db.add(new_row)
-        db.flush()
-        return new_row
-    # global (single) row
-    row = db.query(BotSetting).filter(BotSetting.user_id == None).one_or_none()
-    if row is not None:
-        return row
-    new_row = BotSetting(user_id=None)
-    db.add(new_row)
-    db.flush()
-    return new_row
+    The trading engine is a single process with one scheduler, so it can only
+    honour one settings row.  All callers now resolve that singleton row; the
+    ``user_id`` argument is kept for backwards compatibility and ignored.
+    Existing per-user rows are left in place for audit rather than deleted.
+    """
+    from app.services.settings import get_bot_settings
+
+    return get_bot_settings(db)

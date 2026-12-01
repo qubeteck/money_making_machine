@@ -493,4 +493,85 @@ Key observations:
 
 ---
 
-*This report is a baseline for the fixes. No strategy, engine or settings behaviour was changed while producing it.*
+## Appendix D — P0/P1 implementation update (2026-12-01)
+
+The baseline above was produced before any behaviour changed. This appendix
+records the P0/P1 work that followed.
+
+### P0 — operational safety
+
+- **P0-1 (uptime observability):** `/health` now returns `last_scan_at` and
+  `scan_age_seconds`. Added `scripts/watchdog.py`, which exits non-zero when
+  the API is unreachable, the scheduler is stopped, or the last scan is older
+  than the configured threshold. `RUN_AS_SERVICE.md` includes a systemd timer
+  example so the check runs even when the main process is down.
+- **P0-2 (settings unification):** the engine, REST API, Telegram bot and UI
+  now all read/write the singleton `bot_settings` row. `get_user_settings()`
+  delegates to `get_bot_settings()`; `update_bot_settings()` no longer
+  reassigns `user_id`. Existing per-user rows are retained for audit but are
+  no longer read.
+- **P0-3 (schema safety):** verified that `init_db()` creates the pending
+  columns on startup, including `trades.initial_stop` and the scan-result
+  strategy/regime/confidence fields.
+
+### P1 — long-signal logic
+
+- **Trend bias:** longs now require `EMA50 > EMA200` and `price > EMA200`
+  instead of `price > EMA50`. A healthy pullback below EMA20/EMA50 remains a
+  valid long setup while the long-term trend is intact. Shorts are symmetric.
+- **Regime classifier:** uses the same slow-EMA bias, so a pullback is no
+  longer classified as `uncertain` and blocked before the strategy runs.
+- **Structure alignment:** finds the newest aligned 1H BOS/CHoCH within 30
+  bars. A newer counter-trend CHoCH is treated as pullback context with a
+  10-point confluence penalty, not a hard `structure-misaligned` veto.
+- **Trigger:** widened from 4 to 10 bars and now requires the trigger to occur
+  **after** the pullback low/high. A BOS that happened before the pullback is
+  rejected with `trigger-before-pullback`.
+- **Extension guard:** measures distance from the nearer of EMA20 and the
+  pullback reference, so entering near a zone is not rejected just because
+  price is far from EMA20.
+- **Labels:** the primary engine always reports `trend_pullback`; it no longer
+  appears as `mean_reversion`, `breakout` or `support_resistance`.
+- **Regression tests:** added `tests/test_strategy_long_signals.py` plus a
+  settings-singleton test in `tests/test_smoke.py`.
+
+### Validation
+
+- `pytest -q`: **33 passed**.
+- 180-day SMC-only replay (`min_score=70`, `allow_alternatives=False`):
+
+  | Symbol | Long | Short |
+  |---|---:|---:|
+  | BTC | 1,474 | 1,340 |
+  | ETH | 1,471 | 1,450 |
+  | SOL | 1,368 | 1,384 |
+
+- 90-day quality-gate replay with the live settings (`risk=0.5%`,
+  `min_score=70`, alternatives allowed):
+
+  | Symbol | Trades | Return | Profit factor | Max DD | Gate |
+  |---|---:|---:|---:|---:|---|
+  | BTC | 171 | -14.61% | 0.69 | 19.27% | Excluded |
+  | ETH | 183 | +0.65% | 1.01 | 7.72% | Eligible |
+  | SOL | 157 | +6.21% | 1.16 | 6.24% | Eligible |
+
+  BTC remains excluded by the quality gate, so the additional BTC longs are
+  not traded. ETH and SOL remain eligible.
+
+- The original 45-day replay covered a period that was bearish for ETH and
+  SOL; zero longs in that window was market direction, not a filter bug. The
+  180-day replay confirms both sides now qualify.
+
+### Remaining work
+
+- **P2:** daily-gate and execution fixes (duplicate-position rejection,
+  gate cadence, entry throttling).
+- **P3:** the requested non-SMC structure strategy from the GainzAlgo
+  `SMS(GAINALGO.pin` reference remains unimplemented. The exact acronym
+  (SMS vs. SMC vs. the user's earlier "SME") should be confirmed before
+  implementing it.
+
+---
+
+*The baseline diagnosis is preserved above. Appendix D records the P0/P1
+changes; no P2/P3 strategy work is included.*

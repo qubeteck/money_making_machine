@@ -95,21 +95,22 @@ def classify_regime(
     """
     reasons: list[str] = []
 
+    # Trend bias follows the slow-EMA relationship and price's position
+    # relative to the long-term EMA.  The old rule also required price above
+    # EMA20, which classified every healthy pullback as "no trend" and blocked
+    # the primary engine before it could see the setup.
     bullish = (
-        ema_fast is not None
-        and ema_slow is not None
-        and ema_fast > ema_slow
-        and price > ema_fast
+        ema_slow is not None
+        and ema_trend is not None
+        and ema_slow > ema_trend
+        and price > ema_trend
     )
     bearish = (
-        ema_fast is not None
-        and ema_slow is not None
-        and ema_fast < ema_slow
-        and price < ema_fast
+        ema_slow is not None
+        and ema_trend is not None
+        and ema_slow < ema_trend
+        and price < ema_trend
     )
-    if ema_trend is not None:
-        bullish = bullish and ema_slow is not None and ema_slow > ema_trend
-        bearish = bearish and ema_slow is not None and ema_slow < ema_trend
 
     direction = 1 if bullish else (-1 if bearish else 0)
 

@@ -174,11 +174,14 @@ STRATEGY: Final[dict[str, Any]] = {
     "min_entry_candles": 60,
     # Higher-timeframe structure.
     "structure_max_age_bars": 30,
+    # A counter-trend CHoCH/BOS after the aligned event is normal during a
+    # pullback.  It reduces confluence instead of vetoing the setup.
+    "structure_conflict_penalty": 10,
     "structure_zone_distance_atr": 2.0,
     "structure_zone_max_age_bars": 500,
     "fvg_gap_structure_atr": 0.12,
     # Entry-timeframe trigger and zones.
-    "trigger_max_age_bars": 4,
+    "trigger_max_age_bars": 10,
     "entry_zone_distance_atr": 1.2,
     "entry_zone_max_age_bars": 200,
     "fvg_gap_entry_atr": 0.08,

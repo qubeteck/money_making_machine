@@ -17,6 +17,8 @@ class HealthResponse(BaseModel):
     database: bool
     scheduler: bool | None = None
     uptime_seconds: int | None = None
+    last_scan_at: str | None = None
+    scan_age_seconds: int | None = None
     time: str
 
 

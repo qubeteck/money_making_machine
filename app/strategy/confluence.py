@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Sequence
 
 from app.strategy import indicators
-from app.strategy.regime import RegimeState, detect_regime, strategy_for_regime
+from app.strategy.regime import RegimeState, detect_regime
 from app.strategy.structure import (
     Zone,
     active_zones,
@@ -13,6 +13,7 @@ from app.strategy.structure import (
     detect_order_blocks,
     detect_structure,
     detect_swings,
+    last_aligned_event,
     last_event,
     nearest_swing,
     structure_label,
@@ -58,7 +59,7 @@ class Analysis:
     atr: float
     risk_distance: float
     risk_pct: float
-    strategy: str = "trend_following"
+    strategy: str = "trend_pullback"
     regime: str = "uncertain"
     regime_confidence: float = 0.0
     signal_confidence: float = 0.0
@@ -157,31 +158,18 @@ def _signal_confidence(
     return max(0.0, min(100.0, confidence))
 
 
-def _strategy_label(
-    regime: RegimeState,
-    structure_zone: bool,
-    entry_zone: bool,
-    momentum_ok: bool,
-    volume_ok: bool,
-) -> str:
-    """Name the engine that produced (or would produce) this signal."""
-    if regime.regime == "breakout":
-        return "breakout"
-    if regime.regime == "ranging":
-        return "mean_reversion"
-    if regime.regime == "high_volatility":
-        return "volatility_adaptive"
-    if regime.regime == "low_volatility":
-        return "breakout"
-    if regime.regime in {"trending_bullish", "trending_bearish"}:
-        if structure_zone and entry_zone:
-            return "support_resistance"
-        if entry_zone:
-            return "trend_pullback"
-        if regime.adx >= 30.0 and momentum_ok and volume_ok:
-            return "momentum_confirmation"
-        return "trend_following"
-    return strategy_for_regime(regime)
+PRIMARY_STRATEGY = "trend_pullback"
+
+
+def _strategy_label(*_args: object, **_kwargs: object) -> str:
+    """Return the stable label for the primary multi-timeframe engine.
+
+    Regime, zone and momentum overlays change the *quality* of a setup; they do
+    not turn the primary trend-pullback engine into a different strategy.  The
+    old regime-based labels made the primary signals appear as
+    ``mean_reversion``/``breakout`` and hid them from strategy filters.
+    """
+    return PRIMARY_STRATEGY
 
 
 def analyze(
@@ -249,12 +237,17 @@ def analyze(
     if ema20 is None or ema50 is None or ema200 is None:
         return None, Diagnostics("warming-up", "Trend EMAs are not ready", price=price)
 
-    if ema50 > ema200 and price > ema50:
+    # The trend bias is defined by the slow-EMA relationship and price's
+    # position relative to the long-term EMA.  Requiring ``price > EMA50``
+    # turns every healthy pullback into ``no-trend``; that was the main reason
+    # the long side almost never qualified.  Entry location is handled by the
+    # pullback/zone logic below, not by the trend filter.
+    if ema50 > ema200 and price > ema200:
         direction = 1
-        htf_trend = f"{trend_tf} bullish (EMA50 > EMA200)"
-    elif ema50 < ema200 and price < ema50:
+        htf_trend = f"{trend_tf} bullish (EMA50 > EMA200, price > EMA200)"
+    elif ema50 < ema200 and price < ema200:
         direction = -1
-        htf_trend = f"{trend_tf} bearish (EMA50 < EMA200)"
+        htf_trend = f"{trend_tf} bearish (EMA50 < EMA200, price < EMA200)"
     else:
         return None, Diagnostics(
             "no-trend",
@@ -270,29 +263,52 @@ def analyze(
     s_atr = s_atr_series[-1] or 0.0
     s_swings = detect_swings(structure_candles)
     s_events = detect_structure(structure_candles, s_swings)
-    s_event = last_event(s_events)
-    structure_text = structure_label(s_events, structure_candles)
+    latest_s_event = last_event(s_events)
+    s_event = last_aligned_event(
+        s_events,
+        direction,
+        int(STRATEGY["structure_max_age_bars"]),
+        len(structure_candles),
+    )
+    latest_structure_text = structure_label(s_events, structure_candles)
 
     if s_event is None:
-        return None, Diagnostics("no-structure", f"{structure_tf} has no confirmed BOS/CHoCH yet", price=price, htf_trend=htf_trend)
+        if latest_s_event is None:
+            return None, Diagnostics(
+                "no-structure",
+                f"{structure_tf} has no confirmed BOS/CHoCH yet",
+                price=price,
+                htf_trend=htf_trend,
+            )
+        status = (
+            "structure-misaligned"
+            if latest_s_event.direction != direction
+            else "structure-stale"
+        )
+        return None, Diagnostics(
+            status,
+            f"{structure_tf} has no aligned BOS/CHoCH within "
+            f"{STRATEGY['structure_max_age_bars']} bars "
+            f"(latest: {latest_structure_text})",
+            price=price,
+            htf_trend=htf_trend,
+            structure=latest_structure_text,
+        )
 
     structure_age = len(structure_candles) - 1 - s_event.index
-    if s_event.direction != direction:
-        return None, Diagnostics(
-            "structure-misaligned",
-            f"{structure_tf} structure is {structure_text}, against {trend_tf} trend",
-            price=price,
-            htf_trend=htf_trend,
-            structure=structure_text,
-        )
-    if structure_age > STRATEGY["structure_max_age_bars"]:
-        return None, Diagnostics(
-            "structure-stale",
-            f"{structure_tf} structure signal is {structure_age} bars old",
-            price=price,
-            htf_trend=htf_trend,
-            structure=structure_text,
-        )
+    aligned_structure_text = (
+        f"{s_event.kind} {'bullish' if s_event.direction == 1 else 'bearish'} "
+        f"({structure_age} bars ago)"
+    )
+    # A counter-trend event after the aligned one is normal during a pullback.
+    # Keep it as context and apply a score penalty instead of a hard veto.
+    structure_conflict = bool(
+        latest_s_event is not None and latest_s_event.direction != direction
+    )
+    if structure_conflict:
+        structure_text = f"{aligned_structure_text}; latest {latest_structure_text}"
+    else:
+        structure_text = aligned_structure_text
 
     s_ema20 = indicators.ema(s_closes, STRATEGY["ema_fast"])[-1]
     s_ema50 = indicators.ema(s_closes, STRATEGY["ema_slow"])[-1]
@@ -365,32 +381,57 @@ def analyze(
         max_age_bars=STRATEGY["entry_zone_max_age_bars"],
     )
 
-    dist_ema = abs(price - e_ema20)
-    if dist_ema > STRATEGY["max_ema_distance_atr"] * e_atr:
-        return None, Diagnostics(
-            "extended",
-            f"Price is {dist_ema / e_atr:.1f} ATR away from the {entry_tf} EMA20; not chasing",
-            price=price,
-            htf_trend=htf_trend,
-            structure=structure_text,
-        )
-
+    pullback_lookback = int(STRATEGY["pullback_lookback"])
+    pullback_start = max(0, len(entry_candles) - pullback_lookback)
     if direction == 1:
+        window_lows = e_lows[pullback_start:]
+        pullback_offset = min(range(len(window_lows)), key=window_lows.__getitem__)
+        pullback_index = pullback_start + pullback_offset
         pullback_ref = e_near[0][0].top if e_near else e_ema20
         pulled_back = (
-            min(e_lows[-STRATEGY["pullback_lookback"] :])
+            window_lows[pullback_offset]
             <= pullback_ref + STRATEGY["pullback_buffer_atr"] * e_atr
         )
     else:
+        window_highs = e_highs[pullback_start:]
+        pullback_offset = max(range(len(window_highs)), key=window_highs.__getitem__)
+        pullback_index = pullback_start + pullback_offset
         pullback_ref = e_near[0][0].bottom if e_near else e_ema20
         pulled_back = (
-            max(e_highs[-STRATEGY["pullback_lookback"] :])
+            window_highs[pullback_offset]
             >= pullback_ref - STRATEGY["pullback_buffer_atr"] * e_atr
         )
     if not pulled_back:
         return None, Diagnostics(
             "no-pullback",
             f"No pullback into the {entry_tf} zone / EMA20 before the trigger",
+            price=price,
+            htf_trend=htf_trend,
+            structure=structure_text,
+        )
+
+    # The trigger must confirm the move *after* the pullback.  The old code
+    # accepted a BOS that happened before the pullback, then waited for price
+    # to return to the zone; that is a different (and usually invalid) setup.
+    if e_event.index < pullback_index:
+        return None, Diagnostics(
+            "trigger-before-pullback",
+            f"{entry_tf} {e_event.kind} trigger is older than the pullback; "
+            f"waiting for a fresh {('bullish' if direction == 1 else 'bearish')} "
+            "confirmation after the pullback",
+            price=price,
+            htf_trend=htf_trend,
+            structure=structure_text,
+        )
+
+    dist_ema = abs(price - e_ema20)
+    dist_ref = abs(price - pullback_ref)
+    extension_distance = min(dist_ema, dist_ref)
+    if extension_distance > STRATEGY["max_ema_distance_atr"] * e_atr:
+        return None, Diagnostics(
+            "extended",
+            f"Price is {extension_distance / e_atr:.1f} ATR away from the "
+            f"{entry_tf} EMA20 / pullback reference; not chasing",
             price=price,
             htf_trend=htf_trend,
             structure=structure_text,
@@ -412,10 +453,15 @@ def analyze(
     volume_ratio = e_volumes[-1] / avg_volume if avg_volume > 0 else 0.0
     volume_ok = volume_ratio >= STRATEGY["volume_multiplier"]
 
+    structure_score = int(STRATEGY["score_structure"])
+    if structure_conflict:
+        structure_score = max(
+            0, structure_score - int(STRATEGY["structure_conflict_penalty"])
+        )
     components = {
         "HTF trend": STRATEGY["score_trend"],
         "HTF momentum": STRATEGY["score_momentum"] if momentum_ok else 0,
-        "HTF structure": STRATEGY["score_structure"],
+        "HTF structure": structure_score,
         "HTF zone": 0,
         "LTF trigger": STRATEGY["score_trigger"],
         "LTF zone": 0,
@@ -426,6 +472,11 @@ def analyze(
         f"{structure_tf} structure: {structure_text}",
         f"Trigger: {trigger_text}",
     ]
+    if structure_conflict:
+        reasons.append(
+            f"Latest {structure_tf} event is counter-trend; treated as pullback "
+            f"context (-{int(STRATEGY['structure_conflict_penalty'])} points)"
+        )
     if momentum_ok:
         reasons.append(momentum_text)
     if s_near:
