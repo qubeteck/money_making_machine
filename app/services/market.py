@@ -334,6 +334,80 @@ class MarketData:
             cursor = max(times) + tf_sec if self._exchange_name != "binance" else int(times[-1] / 1000) + tf_sec
         return collected
 
+    def fetch_ticker_metrics(self, symbol: str) -> dict[str, float | None] | None:
+        """Return last/bid/ask/spread/quote-volume for execution guards.
+
+        A missing bid/ask or volume is returned as ``None`` so the risk layer
+        can distinguish "unknown" from "zero".  Results are cached briefly to
+        avoid hitting the exchange once per configured symbol on every scan.
+        """
+        symbol = normalize_symbol(symbol, self._exchange_name)
+        cache = get_ticker_snapshot_cache()
+        cache_key = f"ticker:{symbol}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        def _number(value) -> float | None:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            return number if number > 0 else None
+
+        last = bid = ask = quote_volume = None
+        try:
+            exchange = self._get_exchange()
+            with self._lock:
+                exchange.load_markets()
+                ticker = exchange.fetch_ticker(symbol)
+            info = ticker.get("info") or {}
+            last = _number(ticker.get("last")) or _number(info.get("lastPrice"))
+            bid = _number(ticker.get("bid")) or _number(info.get("bid1"))
+            ask = _number(ticker.get("ask")) or _number(info.get("ask1"))
+            quote_volume = (
+                _number(ticker.get("quoteVolume"))
+                or _number(info.get("amount24"))
+                or _number(info.get("quoteVolume24h"))
+            )
+        except Exception as exc:
+            logger.debug("ccxt ticker metrics failed for %s: %s", symbol, exc)
+
+        if last is None and self._exchange_name != "binance":
+            try:
+                response = httpx.get(
+                    f"{MEXC_FUTURES_BASE}/api/v1/contract/ticker",
+                    params={"symbol": contract_symbol(symbol)},
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                row = payload.get("data") or {}
+                if isinstance(row, list):
+                    row = row[0] if row else {}
+                last = _number(row.get("lastPrice"))
+                bid = bid or _number(row.get("bid1"))
+                ask = ask or _number(row.get("ask1"))
+                quote_volume = quote_volume or _number(row.get("amount24"))
+            except Exception as exc:
+                logger.debug("REST ticker metrics failed for %s: %s", symbol, exc)
+
+        if last is None:
+            return None
+        mid = (bid + ask) / 2.0 if bid and ask else last
+        spread_pct = None
+        if bid and ask and mid > 0:
+            spread_pct = (ask - bid) / mid * 100.0
+        metrics: dict[str, float | None] = {
+            "last": last,
+            "bid": bid,
+            "ask": ask,
+            "spread_pct": spread_pct,
+            "quote_volume": quote_volume,
+        }
+        cache.set(cache_key, metrics, ttl=15)
+        return metrics
+
     def fetch_price(self, symbol: str) -> float:
         symbol = normalize_symbol(symbol, self._exchange_name)
         price_cache = get_symbol_prices_cache()

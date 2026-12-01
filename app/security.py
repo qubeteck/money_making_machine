@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from typing import Dict, Optional, Any
 
 import bcrypt
 
@@ -13,6 +13,10 @@ from jose import JWTError, jwt
 
 from app.config import get_settings
 
+# Module-level convenience reference.  Functions that require configuration
+# accept an optional *env* parameter (typically the result of ``get_settings()``)
+# so that tests can inject a custom settings object without patching module state.
+# In production this module-level reference is fine; it is initialised once at import.
 settings = get_settings()
 
 # Optional Redis backing for sessions and rate limiting.

@@ -1,0 +1,17 @@
+Let's test the Telegram control plane.
+
+/status gives me mode, equity, open P&L, today's P&L, open positions, and the last scan.
+
+/positions shows entry, mark, stop, target, quantity, and unrealized P&L.
+
+/signals shows the latest setups and why they were taken or rejected.
+
+/price BTC gives me the current MEXC price.
+
+/pause stops new entries but keeps managing open positions. /resume starts scanning again. /risk 0.5 changes risk per trade. /report gives a seven-day performance summary.
+
+/mode paper switches to simulated execution. /mode live arms live mode only when the environment switch is on - and it starts paused.
+
+/kill asks for confirmation, closes every open position, and pauses the engine.
+
+Only whitelisted chat IDs can use these commands. I build fully automated systems with a full dashboard and Telegram bots, using AI. This is my Money Machine - a very useful system. Paper mode first. Not financial advice.

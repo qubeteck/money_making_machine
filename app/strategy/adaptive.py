@@ -17,13 +17,14 @@ the primary engine.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Sequence
 
 from app.strategy import indicators
 from app.strategy.confluence import (
     Analysis,
     Diagnostics,
+    _in_session,
     _signal_confidence,
     analyze as analyze_smc,
 )
@@ -269,6 +270,7 @@ def _mean_reversion_candidate(
     highs = [c.high for c in candles]
     lows = [c.low for c in candles]
     closes = [c.close for c in candles]
+    volumes = [c.volume for c in candles]
     price = closes[-1]
     if price <= 0:
         return None
@@ -277,6 +279,11 @@ def _mean_reversion_candidate(
     atr_value = atr_series[-1] or 0.0
     if atr_value <= 0:
         return None
+
+    volume_avg = indicators.volume_sma(
+        volumes, int(STRATEGY["volume_lookback"])
+    )[-1] or 0.0
+    volume_ratio = volumes[-1] / volume_avg if volume_avg > 0 else 0.0
 
     period = int(REGIME["bollinger_period"])
     upper, middle, lower = indicators.bollinger(
@@ -342,7 +349,7 @@ def _mean_reversion_candidate(
     }
     score = float(sum(components.values()))
     confidence = _signal_confidence(
-        score, regime, rsi_value, regime.adx, rr, 1.0, direction
+        score, regime, rsi_value, regime.adx, rr, volume_ratio, direction
     )
     rejection_reasons: list[str] = []
     if score < min_score:
@@ -360,6 +367,7 @@ def _mean_reversion_candidate(
         f"RSI {rsi_value:.1f} at the {'lower' if direction == 1 else 'upper'} band",
         f"Reversal candle confirmed on {entry_tf}",
         f"ADX {regime.adx:.1f} (range strength)",
+        f"Volume {volume_ratio:.1f}x average",
         f"Target is the {period}-bar mean at {middle_target:.6g}",
     ]
 
@@ -389,6 +397,7 @@ def _mean_reversion_candidate(
             "rsi": rsi_value,
             "atr": atr_value,
             "atr_pct": atr_value / price * 100.0,
+            "volume_ratio": volume_ratio,
             "bollinger_mid": middle_target,
             "bollinger_upper": float(upper[-1]),
             "bollinger_lower": float(lower[-1]),
@@ -441,7 +450,22 @@ def analyze_adaptive(
     if analysis is not None:
         candidates.append(analysis)
 
-    if allow_alternatives and ADAPTIVE["enabled"]:
+    # Alternative engines must obey the same regime and session safety rules
+    # as the primary SMC engine.  Without these guards a ranging/extreme or
+    # out-of-session market could still produce a breakout/reversion order.
+    now_utc = now or datetime.now(timezone.utc)
+    session_open = (
+        not session_filter
+        or _in_session(now_utc.hour, session_start_utc, session_end_utc)
+    )
+    alternatives_allowed = (
+        allow_alternatives
+        and bool(ADAPTIVE["enabled"])
+        and regime.tradeable
+        and session_open
+    )
+
+    if alternatives_allowed:
         if regime.regime in {"breakout", "low_volatility"}:
             breakout = _breakout_candidate(
                 symbol=symbol,

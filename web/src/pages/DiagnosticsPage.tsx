@@ -17,6 +17,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { apiGet, errorMessage } from "../lib/api";
+import { apiUrl } from "../lib/config";
 import { fmtDuration, fmtMoney, fmtPct, fmtSignedMoney, fmtUptime, humanize } from "../lib/format";
 import { useDocumentTitle, usePolling } from "../lib/hooks";
 import type { JobRun, Metrics, SystemInfo } from "../lib/types";
@@ -76,7 +77,7 @@ export function DiagnosticsPage() {
               Refresh
             </Button>
             <a
-              href="/docs"
+              href={apiUrl("/docs")}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-800 px-2.5 text-xs font-semibold text-slate-300 transition hover:border-slate-700 hover:bg-white/[0.03] hover:text-white"
             >
               <Terminal className="h-3.5 w-3.5" /> API docs <ExternalLink className="h-3 w-3" />
@@ -268,12 +269,12 @@ export function DiagnosticsPage() {
           <CardHeader title="Useful endpoints" description="Same-origin references for operators." icon={Terminal} />
           <div className="grid gap-2 p-4 sm:grid-cols-2">
             {[
-              { href: "/docs", label: "Swagger API docs", note: "Interactive OpenAPI" },
-              { href: "/health", label: "Health check", note: "Database + scheduler" },
-              { href: "/metrics", label: "Raw metrics", note: "Liveness counters" },
-              { href: "/api/v1/status", label: "Status JSON", note: "Account status" },
-              { href: "/api/v1/system", label: "System JSON", note: "Config snapshot" },
-              { href: "/advanced", label: "Legacy command center", note: "Jinja dashboard" },
+              { href: apiUrl("/docs"), label: "Swagger API docs", note: "Interactive OpenAPI" },
+              { href: apiUrl("/health"), label: "Health check", note: "Database + scheduler" },
+              { href: apiUrl("/metrics"), label: "Raw metrics", note: "Liveness counters" },
+              { href: apiUrl("/api/v1/status"), label: "Status JSON", note: "Account status" },
+              { href: apiUrl("/api/v1/system"), label: "System JSON", note: "Config snapshot" },
+              { href: apiUrl("/advanced"), label: "Legacy command center", note: "Jinja dashboard" },
             ].map((link) => (
               <a
                 key={link.href}

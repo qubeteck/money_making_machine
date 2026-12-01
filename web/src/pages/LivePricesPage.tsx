@@ -224,33 +224,31 @@ export function LivePricesPage() {
                       {sessionPct.toFixed(3)}%
                     </p>
                   </div>
-                  <Sparkline values={item?.history ?? [ticker.price]} width={120} height={36} />
-                </div>
-
-                <div className="mt-3 border-t border-slate-800/60 pt-3">
-                  <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.12em] text-slate-600">
-                    <span>Confluence</span>
-                    <span
-                      className={cn(
-                        "num font-semibold",
-                        tone === "emerald"
-                          ? "text-emerald-300"
-                          : tone === "amber"
-                            ? "text-amber-300"
-                            : "text-rose-300",
-                      )}
-                    >
-                      {ticker.score.toFixed(1)}
-                    </span>
-                  </div>
-                  <div className="mt-1.5">
-                    <ScoreBar score={ticker.score} />
-                  </div>
-                  <div className="mt-3 flex items-center justify-between text-[10px] text-slate-600">
-                    <span className="truncate capitalize" title={ticker.structure}>
-                      {compactStructure(ticker.structure)}
-                    </span>
-                    <span className="shrink-0">{fmtTime(ticker.updated_at)}</span>
+                  <div className="mt-3 border-t border-slate-800/60 pt-3">
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.12em] text-slate-600">
+                      <span>Confluence</span>
+                      <span
+                        className={cn(
+                          "num font-semibold",
+                          tone === "emerald"
+                            ? "text-emerald-300"
+                            : tone === "amber"
+                              ? "text-amber-300"
+                              : "text-rose-300",
+                        )}
+                      >
+                        {ticker.score.toFixed(1)}
+                      </span>
+                    </div>
+                    <div className="mt-1.5">
+                      <ScoreBar score={ticker.score} />
+                    </div>
+                    <div className="mt-3 flex items-center justify-between text-[10px] text-slate-600">
+                      <span className="truncate capitalize" title={ticker.structure}>
+                        {compactStructure(ticker.structure)}
+                      </span>
+                      <span className="shrink-0">{fmtTime(ticker.updated_at)}</span>
+                    </div>
                   </div>
                 </div>
               </Card>

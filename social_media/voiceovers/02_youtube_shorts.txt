@@ -1,0 +1,11 @@
+This is not a signal group. It's a full trading operating system.
+
+Every scan checks the 4-hour trend, the 1-hour structure, and the 15-minute trigger.
+
+It scores the setup from 0 to 100. Below 70, it does nothing. Above 70, risk takes over.
+
+0.5% risk, 2R target, max two positions, daily loss stop, and a kill switch.
+
+I build fully automated systems with a full dashboard and Telegram bots, using AI. This is my Money Machine - a very useful system.
+
+Paper mode is the default. No profit promises. Follow for the full build.

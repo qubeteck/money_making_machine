@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import secrets
 import time
 import uuid
@@ -101,12 +102,12 @@ async def _scan_job() -> None:
 
 
 async def _daily_backtest_job() -> None:
-    """Run the daily all-pairs validation gate and persist its outcome.
+    """Run the daily per-pair validation gate and persist its outcome.
 
     On the first process start of each UTC day (and whenever the configured
-    pairs or trading settings change), every symbol is backtested for 90 days
-    before scans are allowed to evaluate setups or open new trades. Open
-    positions are still managed while this gate is pending.
+    pairs or trading settings change), every symbol is backtested for 90 days.
+    Pairs that pass both data coverage and quality are eligible for new entries;
+    excluded pairs are skipped while open positions are still managed.
     """
     started_at = datetime.now(timezone.utc)
     started = time.perf_counter()
@@ -135,7 +136,7 @@ async def _daily_backtest_job() -> None:
         logger.debug("Daily backtest gate: %s", result.get("reason") or "already ready")
         return
 
-    status = "success" if result.get("ready") else "error"
+    status = "success"
     duration = time.perf_counter() - started
     failures = result.get("failures") or []
     message = result.get("message") or result.get("reason") or ""
@@ -146,9 +147,12 @@ async def _daily_backtest_job() -> None:
 
     days = result.get("days", 90)
     pairs = result.get("symbols") or []
-    if status == "success":
+    eligible = result.get("eligible_pairs") or []
+    excluded = result.get("excluded_pairs") or []
+    if result.get("ready"):
         logger.info(
-            "Daily backtest validation complete: %s pair(s), %s days, %.1fs",
+            "Daily backtest validation complete: %s/%s pair(s) eligible, %s days, %.1fs",
+            len(eligible),
             len(pairs),
             days,
             duration,
@@ -156,26 +160,31 @@ async def _daily_backtest_job() -> None:
         try:
             notifier.send(
                 f"✅ Daily backtest validation complete\n"
-                f"{len(pairs)} pair(s) × {days} days of history\n"
-                "Signal evaluation and new trades are unlocked."
+                f"{len(eligible)}/{len(pairs)} pair(s) passed coverage and quality\n"
+                f"{days} days of history · new entries limited to eligible pairs"
+                + (
+                    "\nExcluded: " + ", ".join(str(item) for item in excluded[:8])
+                    if excluded
+                    else ""
+                )
             )
         except Exception:
             logger.exception("Could not send daily backtest completion notice")
     else:
-        logger.error(
-            "Daily backtest validation failed for %s pair(s): %s",
+        logger.warning(
+            "Daily backtest completed with no eligible pairs (%s excluded): %s",
             len(failures),
             "; ".join(str(item) for item in failures[:5]),
         )
         try:
             notifier.send(
-                "⚠️ Daily backtest validation incomplete\n"
-                f"{len(failures)} pair(s) failed coverage:\n"
+                "⚠️ Daily backtest completed with NO eligible pairs\n"
+                f"{len(failures)} pair(s) failed coverage or quality:\n"
                 + "\n".join(str(item) for item in failures[:8])
-                + "\nSignal evaluation stays blocked until all pairs pass."
+                + "\nNew entries stay blocked; open positions are still managed."
             )
         except Exception:
-            logger.exception("Could not send daily backtest failure alert")
+            logger.exception("Could not send daily backtest completion notice")
 
 
 async def _daily_report() -> None:
@@ -335,6 +344,21 @@ async def lifespan(app: FastAPI):
             logger.info("Found %d existing user(s); dashboard access requires credentials.", user_count)
     finally:
         db.close()
+
+    # ------------------------------------------------------------------
+    # Startup reconciliation (P1-12).
+    # When live mode is active, compare the bot's local open positions with
+    # what the exchange actually knows.  Any mismatch is logged and the bot
+    # halts scans until the operator resolves the discrepancy manually.
+    # This guards against orphaned positions after a crash or process restart.
+    # ------------------------------------------------------------------
+    from app.services.engine import get_engine
+    engine = get_engine()
+    try:
+        engine.reconcile_on_startup()
+    except Exception as exc:  # pragma: no cover
+        logger.warning("Startup reconciliation failed: %s", exc)
+
     if not settings.dashboard_password and settings.host not in {"127.0.0.1", "localhost", "::1"}:
         logger.warning(
             "DASHBOARD_PASSWORD is empty while HOST=%s. Set a strong dashboard password before exposing this app.",
@@ -463,6 +487,67 @@ if _cors_origins:
 
 rate_limiter = RateLimiter()
 PUBLIC_PATHS = {"/health", "/api/health", "/auth/token", "/v1/models"}
+# ------------------------------------------------------------------
+# API route categories (P1-05).
+# The public API surface is split into four families; only /health and
+# /auth/token are truly unauthenticated.  Clients should target the
+# appropriate versioned family for their use-case.
+# ------------------------------------------------------------------
+# /api - legacy JSON API (HTML form & HTMX UI).
+# /api/v1 - versioned JSON API with Pydantic response models.
+# /api/advanced - Command Center API + /advanced page (React).
+# /api/ui - React UI API (TanStack Query / useQuery).
+# /auth/token - issue short-lived JWT access tokens.
+# /v1/models - OpenAI-compatible discovery endpoint (read-only).
+# ------------------------------------------------------------------
+
+# ------------------------------------------------------------------
+# P1-06: Backup / restore runbook.
+# This documentation describes the procedure for restoring the system
+# from a backup after a data loss event.
+#
+# Preconditions
+# -----------
+#   * The latest backup exists at the path specified by BACKUP_PATH
+#     (or data/money_machine.db-backup-YYYYMMDD.db if not configured).
+#   * The database is not currently being written to by the running
+#     bot process (stop the process before restoring).
+#   * Verification that the backup file is not corrupted (checksum
+#     comparison with the original).
+#
+# Procedure
+# ---------
+#   1.  Stop the bot process (e.g. systemctl stop money-machine or
+#       kill the uvicorn process).
+#   2.  Copy the backup file to the data directory:
+#       cp /path/to/backup/money_machine.db-backup-YYYYMMDD.db data/
+#   3.  Replace the current database:
+#       mv data/money_machine.db data/money_machine.db.old
+#       mv data/money_machine.db-backup-YYYYMMDD.db data/money_machine.db
+#   4.  Verify the restore by starting the bot and confirming that
+#       the health endpoint returns ok and the dashboard loads.
+#   5.  Optionally run the test suite to confirm functionality:
+#       .venv\Scripts\python.exe -m pytest -q
+#   6.  Delete the .old backup file:
+#       rm data/money_machine.db.old
+#
+# Post‑restore checks
+# ------------------
+#   * Confirm that open positions are correctly persisted (reconcile
+#     on startup via the P1-12 mechanism).
+#   * Verify that scheduled jobs (scan, backup, daily backtest) are
+#     running as expected.
+#   * Check the BotLog for any ERROR entries related to the restore.
+#   * If using Redis, verify that session and rate‑limiter state has
+#     been restored correctly (state prior to the outage will be lost).
+#
+# Frequency
+# ---------
+#   * Perform a full backup‑restore drill at least once per quarter
+#     (see P1-06 in the full system analysis).
+#   * Incremental daily backups are retained for 14 days (configurable
+#     via backup_keep_days in the Settings UI or .env).
+# ------------------------------------------------------------------
 RATE_LIMIT_EXEMPT = {"/health", "/api/health"}
 
 

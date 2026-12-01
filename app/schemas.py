@@ -89,6 +89,12 @@ class SignalItem(BaseModel):
     components: dict[str, float] = {}
     reject_reason: str = ""
     htf_trend: str = "neutral"
+    strategy: str = "trend_following"
+    regime: str = "uncertain"
+    regime_confidence: float = 0.0
+    confidence: float = 0.0
+    indicators: dict[str, float] = {}
+    rejection_reasons: list[str] = []
     trend_timeframe: str = "4h"
     structure_timeframe: str = "1h"
     entry_timeframe: str = "15m"
@@ -332,6 +338,8 @@ class AdvancedSignalItem(BaseModel):
     symbol: str
     side: str
     strategy: str
+    regime: str = ""
+    regime_confidence: float = 0.0
     tf: str
     confidence: float
     status: str

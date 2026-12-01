@@ -4,13 +4,13 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.brokers.base import Broker, BrokerError
+from app.brokers.base import Broker, BrokerError, Fill
 from app.brokers.mexc import MexcBroker
 from app.brokers.paper import PaperBroker
 from app.config import get_settings
@@ -27,8 +27,11 @@ from app.services.market import display_symbol, get_market
 from app.services.notify import notifier
 from app.services.risk import evaluate_trade
 from app.services.settings import get_bot_settings, parse_symbols
-from app.strategy.confluence import Analysis, analyze
-from app.strategy.types import Candle
+from app.strategy import indicators
+from app.strategy.adaptive import analyze_adaptive
+from app.strategy.confluence import Analysis
+from app.strategy.types import Candle, timeframe_seconds
+from app.trading_config import ADAPTIVE, RISK_GUARDRAILS, STRATEGY
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +45,84 @@ class TradingEngine:
         self._live_broker: MexcBroker | None = None
         self._live_broker_lock = threading.Lock()
         self._last_live_error = 0.0
+        # Idempotency / partial-fill tracking.
+        self._client_order_ids: dict[str, str] = {}
+        self._pending_orders: dict[str, dict] = {}
         self.daily_backtest = DailyBacktestGate()
+        # Daily hard-stop state and symbol-error throttling.
+        self._daily_stop_date: date | None = None
+        self._invalid_symbols: set[str] = set()
+        self._invalid_symbol_signature: tuple[str, ...] = ()
+        self._symbol_error_log: dict[str, float] = {}
+
+    # ------------------------------------------------------------------
+    # Startup reconciliation.
+    # Compare locally-tracked open trades with the exchange's view of
+    # positions.  Any discrepancy pauses the engine until the operator
+    # resolves it; the bot never guesses which side is correct.
+    # ------------------------------------------------------------------
+    def reconcile_on_startup(self) -> None:
+        """Reconcile local Trade rows with exchange positions on startup."""
+        with session_scope() as db:
+            settings = get_bot_settings(db)
+            if settings.paper_mode:
+                logger.info("Startup reconciliation skipped: paper mode")
+                return
+
+            local_trades = open_positions(db)
+            try:
+                broker = self._live_broker_instance()
+                exchange_positions = broker.fetch_positions()
+            except Exception as exc:
+                logger.warning("Startup reconciliation skipped: %s", exc)
+                return
+            if exchange_positions is None:
+                logger.info("Broker does not expose position reconciliation")
+                return
+
+            local: dict[tuple[str, str], float] = {}
+            for trade in local_trades:
+                key = (trade.symbol, trade.side)
+                local[key] = local.get(key, 0.0) + float(trade.qty or 0.0)
+
+            remote: dict[tuple[str, str], float] = {}
+            for position in exchange_positions:
+                symbol = str(position.get("symbol") or "")
+                side = str(position.get("side") or "")
+                qty = float(position.get("qty") or 0.0)
+                if not symbol or side not in {"long", "short"} or qty <= 0:
+                    continue
+                key = (symbol, side)
+                remote[key] = remote.get(key, 0.0) + qty
+
+            mismatches: list[str] = []
+            for key in sorted(set(local) | set(remote)):
+                local_qty = local.get(key, 0.0)
+                remote_qty = remote.get(key, 0.0)
+                tolerance = max(1e-9, 0.01 * max(local_qty, remote_qty))
+                if abs(local_qty - remote_qty) > tolerance:
+                    mismatches.append(
+                        f"{display_symbol(key[0])} {key[1]}: local {local_qty:g} vs exchange {remote_qty:g}"
+                    )
+
+            if mismatches:
+                settings.paused = True
+                message = (
+                    "Startup reconciliation failed; engine paused. "
+                    + " | ".join(mismatches[:5])
+                )
+                self._log(db, "ERROR", message, {"mismatches": mismatches})
+                notifier.send(
+                    "⚠️ STARTUP RECONCILIATION FAILED\n"
+                    + "\n".join(mismatches[:5])
+                    + "\nNew entries are paused. Review the exchange and local journal."
+                )
+            else:
+                self._log(
+                    db,
+                    "INFO",
+                    f"Startup reconciliation OK: {len(local_trades)} local position(s) match the exchange",
+                )
 
     # ------------------------------------------------------------------ helpers
     def _log(self, db: Session, level: str, message: str, context: dict | None = None) -> None:
@@ -85,6 +165,11 @@ class TradingEngine:
         opened = closed = evaluated = 0
         errors: list[str] = []
         prices: dict[str, float] = {}
+        gate: dict[str, Any] = {}
+        gate_ready = False
+        eligible_set: set[str] | None = None
+        daily_stop = False
+        today = datetime.now(timezone.utc).date()
 
         with session_scope() as db:
             settings = get_bot_settings(db)
@@ -92,11 +177,20 @@ class TradingEngine:
             if not symbols:
                 return {"skipped": True, "reason": "no symbols configured"}
 
-            # Every configured pair must pass the daily historical validation
-            # before this scan may evaluate setups or place new trades. Open
-            # positions are still managed below while the gate is pending.
+            # Forget cached symbol failures when the configured universe changes.
+            signature = tuple(symbols)
+            if signature != self._invalid_symbol_signature:
+                self._invalid_symbol_signature = signature
+                self._invalid_symbols.clear()
+                self._symbol_error_log.clear()
+
+            # The gate is per-pair now.  Ready means at least one pair passed
+            # both coverage and quality; excluded pairs are still managed but
+            # cannot open new positions.
             gate = self.daily_backtest_gate_status(db, settings)
             gate_ready = bool(gate.get("ready"))
+            eligible_raw = gate.get("eligible_symbols")
+            eligible_set = set(eligible_raw) if eligible_raw is not None else None
 
             if not settings.paper_mode:
                 try:
@@ -111,80 +205,172 @@ class TradingEngine:
                         self._last_live_error = now_mono
                         self._log(db, "ERROR", f"Live equity refresh failed: {exc}")
 
+            stored_stop_date = (settings.daily_stop_date or "").strip()
+            if stored_stop_date == today.isoformat():
+                self._daily_stop_date = today
+            else:
+                self._daily_stop_date = None
+                if stored_stop_date:
+                    settings.daily_stop_date = None
+
+            # Pass 1: load fresh data and manage every open position.  Entry
+            # evaluation is deliberately deferred until after the portfolio
+            # daily-loss check, otherwise a scan could open a new position
+            # while the account is already past its daily stop.
+            symbol_data: dict[str, tuple[list[Candle], Candle, float]] = {}
             for symbol in symbols:
+                if symbol in self._invalid_symbols:
+                    continue
                 try:
-                    entry_candles = self.market.fetch_ohlcv(symbol, settings.entry_timeframe, limit=240)
+                    entry_candles = self.market.fetch_ohlcv(
+                        symbol,
+                        settings.entry_timeframe,
+                        limit=int(STRATEGY["live_entry_candles"]),
+                    )
                     latest_candle = entry_candles[-1]
                     price = self._safe_price(symbol, latest_candle.close)
                     prices[symbol] = price
+                    atr_value = self._entry_atr(entry_candles)
+                    closed += self._manage_symbol_positions(
+                        db, settings, symbol, price, latest_candle, atr_value
+                    )
+                    symbol_data[symbol] = (entry_candles, latest_candle, atr_value)
+                except Exception as exc:
+                    self._record_symbol_error(db, symbol, exc, errors)
 
-                    closed += self._manage_symbol_positions(db, settings, symbol, price, latest_candle)
+            # Include open positions whose symbols could not be refreshed so
+            # the daily-loss calculation is not silently understated.
+            for trade in open_positions(db):
+                if trade.symbol not in prices:
+                    prices[trade.symbol] = self._safe_price(trade.symbol, trade.entry)
 
-                    if not gate_ready:
+            snapshot = snapshot_for_settings(db, settings, prices)
+            equity = max(snapshot.equity, 0.0)
+            daily_limit = equity * settings.max_daily_loss_pct / 100.0
+            realized_today = daily_realized_pnl(db)
+            if (
+                daily_limit > 0
+                and self._daily_stop_date != today
+                and realized_today + snapshot.open_pnl <= -daily_limit
+            ):
+                self._daily_stop_date = today
+                settings.daily_stop_date = today.isoformat()
+                self._log(
+                    db,
+                    "ERROR",
+                    f"Daily loss stop hit: realized {realized_today:.2f}, "
+                    f"open {snapshot.open_pnl:+.2f}, limit {-daily_limit:.2f} USDT",
+                )
+                notifier.send(
+                    f"DAILY LOSS STOP — {today.isoformat()} UTC\n"
+                    f"Realized: {realized_today:+.2f} USDT\n"
+                    f"Open PnL: {snapshot.open_pnl:+.2f} USDT\n"
+                    "Flattening all open positions; no new entries until the next UTC day."
+                )
+
+            daily_stop = self._daily_stop_date == today
+            if daily_stop:
+                # Flatten now, and retry on the next scan if an exchange close
+                # failed.  New entries remain blocked either way.
+                closed += self._flatten_all(db, settings, prices, "daily-loss-stop")
+
+            # Pass 2: evaluate new entries only for eligible pairs and only
+            # after the daily stop and portfolio state have been refreshed.
+            if gate_ready and not daily_stop:
+                for symbol in symbols:
+                    if symbol in self._invalid_symbols:
                         continue
-
+                    if eligible_set is not None and symbol not in eligible_set:
+                        continue
+                    data = symbol_data.get(symbol)
+                    if data is None:
+                        continue
+                    entry_candles, latest_candle, _atr_value = data
                     is_new = force or self._last_eval.get(symbol) != latest_candle.ts
                     if not is_new:
                         continue
 
-                    trend_candles = self.market.fetch_ohlcv(symbol, settings.trend_timeframe, limit=320)
-                    structure_candles = self.market.fetch_ohlcv(symbol, settings.structure_timeframe, limit=320)
-                    analysis, diagnostics = analyze(
-                        symbol=symbol,
-                        candles_by_tf={
-                            settings.trend_timeframe: trend_candles,
-                            settings.structure_timeframe: structure_candles,
-                            settings.entry_timeframe: entry_candles,
-                        },
-                        trend_tf=settings.trend_timeframe,
-                        structure_tf=settings.structure_timeframe,
-                        entry_tf=settings.entry_timeframe,
-                        min_score=settings.min_score,
-                        session_filter=settings.session_filter,
-                        session_start_utc=settings.session_start_utc,
-                        session_end_utc=settings.session_end_utc,
-                    )
-                    self._last_eval[symbol] = latest_candle.ts
-                    evaluated += 1
-
-                    db.add(
-                        ScanResult(
-                            symbol=symbol,
-                            price=diagnostics.price or price,
-                            htf_trend=diagnostics.htf_trend,
-                            structure=diagnostics.structure,
-                            score=diagnostics.score,
-                            status=diagnostics.status,
-                            reason=diagnostics.reason[:400],
+                    try:
+                        trend_candles = self.market.fetch_ohlcv(
+                            symbol,
+                            settings.trend_timeframe,
+                            limit=int(STRATEGY["live_trend_candles"]),
                         )
-                    )
+                        structure_candles = self.market.fetch_ohlcv(
+                            symbol,
+                            settings.structure_timeframe,
+                            limit=int(STRATEGY["live_structure_candles"]),
+                        )
+                        analysis, diagnostics = analyze_adaptive(
+                            symbol=symbol,
+                            candles_by_tf={
+                                settings.trend_timeframe: trend_candles,
+                                settings.structure_timeframe: structure_candles,
+                                settings.entry_timeframe: entry_candles,
+                            },
+                            trend_tf=settings.trend_timeframe,
+                            structure_tf=settings.structure_timeframe,
+                            entry_tf=settings.entry_timeframe,
+                            min_score=settings.min_score,
+                            session_filter=settings.session_filter,
+                            session_start_utc=settings.session_start_utc,
+                            session_end_utc=settings.session_end_utc,
+                            allow_alternatives=bool(
+                                settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]
+                            ),
+                        )
+                        self._last_eval[symbol] = latest_candle.ts
+                        evaluated += 1
 
-                    if analysis is not None and analysis.qualified:
-                        result = self._handle_signal(db, settings, analysis, prices)
-                        if result == "opened":
-                            opened += 1
-                        elif result == "closed":
-                            closed += 1
-                except Exception as exc:
-                    message = f"{display_symbol(symbol)} scan error: {exc}"
-                    logger.exception(message)
-                    errors.append(message)
-                    self._log(db, "ERROR", message, {"symbol": symbol})
+                        db.add(
+                            ScanResult(
+                                symbol=symbol,
+                                price=diagnostics.price or prices.get(symbol, 0.0),
+                                htf_trend=diagnostics.htf_trend,
+                                structure=diagnostics.structure,
+                                score=diagnostics.score,
+                                status=diagnostics.status,
+                                reason=diagnostics.reason[:400],
+                                strategy=diagnostics.strategy,
+                                regime=diagnostics.regime,
+                                confidence=diagnostics.confidence,
+                            )
+                        )
+
+                        if analysis is not None and analysis.qualified:
+                            result = self._handle_signal(db, settings, analysis, prices)
+                            if result == "opened":
+                                opened += 1
+                            elif result == "closed":
+                                closed += 1
+                    except Exception as exc:
+                        self._record_symbol_error(db, symbol, exc, errors)
 
             settings.last_scan_at = datetime.now(timezone.utc)
             self._snapshot_equity(db, settings, prices, force=force)
 
             elapsed = time.monotonic() - started
             if errors:
-                self._log(db, "WARNING", f"Scan finished with {len(errors)} error(s) in {elapsed:.1f}s", {"errors": errors[:5]})
+                self._log(
+                    db,
+                    "WARNING",
+                    f"Scan finished with {len(errors)} error(s) in {elapsed:.1f}s",
+                    {"errors": errors[:5]},
+                )
 
+        if not gate_ready:
+            reason = f"Daily validation gate: {gate.get('reason')}"
+        elif daily_stop:
+            reason = (
+                f"Daily loss stop is active for {today.isoformat()} UTC; "
+                "new entries are paused until the next UTC day."
+            )
+        else:
+            reason = None
         return {
-            "skipped": not gate_ready,
-            "reason": (
-                f"Daily validation gate: {gate.get('reason')}"
-                if not gate_ready
-                else None
-            ),
+            "skipped": not gate_ready or daily_stop,
+            "reason": reason,
+            "daily_stop": daily_stop,
             "evaluated": evaluated,
             "opened": opened,
             "closed": closed,
@@ -200,9 +386,128 @@ class TradingEngine:
         except Exception:
             return fallback
 
+    @staticmethod
+    def _entry_atr(candles: list[Candle]) -> float:
+        if len(candles) < 2:
+            return 0.0
+        highs = [c.high for c in candles]
+        lows = [c.low for c in candles]
+        closes = [c.close for c in candles]
+        series = indicators.atr(highs, lows, closes, int(STRATEGY["atr_period"]))
+        return series[-1] or 0.0
+
+    def _record_symbol_error(
+        self, db: Session, symbol: str, exc: Exception, errors: list[str]
+    ) -> None:
+        """Record a symbol failure once per five minutes and quarantine bad contracts."""
+        message = f"{display_symbol(symbol)} scan error: {exc}"
+        lowered = str(exc).lower()
+        invalid_tokens = (
+            "not found",
+            "does not exist",
+            "invalid symbol",
+            "invalid contract",
+            "contract not",
+            "not a mexc",
+            "unsupported symbol",
+        )
+        invalid = any(token in lowered for token in invalid_tokens)
+        if invalid:
+            self._invalid_symbols.add(symbol)
+        now = time.monotonic()
+        if now - self._symbol_error_log.get(symbol, 0.0) >= 300:
+            self._symbol_error_log[symbol] = now
+            errors.append(message)
+            self._log(
+                db,
+                "WARNING",
+                message,
+                {"symbol": symbol, "quarantined": invalid},
+            )
+        logger.warning(message)
+
+    @staticmethod
+    def _time_stop_hit(trade: Trade, settings: BotSetting) -> bool:
+        opened = as_utc(trade.opened_at)
+        if opened is None:
+            return False
+        try:
+            hold_seconds = int(STRATEGY["max_hold_bars"]) * timeframe_seconds(
+                settings.entry_timeframe
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+        return (datetime.now(timezone.utc) - opened).total_seconds() >= hold_seconds
+
+    def _flatten_all(
+        self,
+        db: Session,
+        settings: BotSetting,
+        prices: dict[str, float],
+        reason: str,
+    ) -> int:
+        closed = 0
+        for trade in list(open_positions(db)):
+            try:
+                price = prices.get(trade.symbol) or self._safe_price(
+                    trade.symbol, trade.entry
+                )
+                self._close_trade(db, settings, trade, price, reason)
+                closed += 1
+            except Exception as exc:
+                self._log(
+                    db,
+                    "ERROR",
+                    f"Failed to flatten {display_symbol(trade.symbol)} "
+                    f"#{trade.id} ({reason}): {exc}",
+                    {"trade_id": trade.id},
+                )
+        return closed
+
     # -------------------------------------------------------------- management
+    def _apply_trailing_stop(self, trade: Trade, price: float, atr_value: float) -> bool:
+        """Trail the stop after the trade has earned at least one R.
+
+        The exchange-side stop remains at its original price as a disaster
+        backup; this bot-side stop is what the engine enforces on every scan.
+        That is intentional: modifying exchange orders on every candle is
+        rate-limit heavy and error-prone, while the original stop still
+        protects the account if the process dies.
+        """
+        if not ADAPTIVE["trailing_stop_enabled"] or atr_value <= 0:
+            return False
+        initial_stop = float(trade.initial_stop or 0.0)
+        if initial_stop <= 0:
+            initial_stop = float(trade.stop or 0.0)
+            trade.initial_stop = initial_stop
+        risk = abs(float(trade.entry) - initial_stop)
+        if risk <= 0:
+            return False
+
+        direction = 1 if trade.side == "long" else -1
+        favorable = (price - float(trade.entry)) * direction
+        if favorable < float(ADAPTIVE["trailing_trigger_r"]) * risk:
+            return False
+
+        candidate = price - direction * float(ADAPTIVE["trailing_atr_mult"]) * atr_value
+        current = float(trade.stop)
+        minimum_move = 0.1 * atr_value
+        if direction == 1 and candidate > current + minimum_move:
+            trade.stop = candidate
+            return True
+        if direction == -1 and candidate < current - minimum_move:
+            trade.stop = candidate
+            return True
+        return False
+
     def _manage_symbol_positions(
-        self, db: Session, settings: BotSetting, symbol: str, price: float, candle: Candle
+        self,
+        db: Session,
+        settings: BotSetting,
+        symbol: str,
+        price: float,
+        candle: Candle,
+        atr_value: float = 0.0,
     ) -> int:
         trades = [t for t in open_positions(db) if t.symbol == symbol]
         closed_count = 0
@@ -217,22 +522,39 @@ class TradingEngine:
             candle_low = candle.low if candle_after_entry else price
             candle_high = candle.high if candle_after_entry else price
 
+            trailed = self._apply_trailing_stop(trade, price, atr_value)
+            if trailed:
+                self._log(
+                    db,
+                    "INFO",
+                    f"Trailing stop moved for {display_symbol(symbol)} {trade.side} "
+                    f"#{trade.id} to {trade.stop:.6g}",
+                    {"trade_id": trade.id, "stop": trade.stop},
+                )
+
+            initial_stop = float(trade.initial_stop or trade.stop)
             exit_price: float | None = None
             reason = ""
             if trade.side == "long":
                 if price <= trade.stop or candle_low <= trade.stop:
                     exit_price = min(price, trade.stop) if price <= trade.stop else trade.stop
-                    reason = "stop-loss"
+                    reason = "trailing-stop" if trade.stop > initial_stop else "stop-loss"
                 elif price >= trade.take_profit or candle_high >= trade.take_profit:
                     exit_price = trade.take_profit if price < trade.take_profit else price
                     reason = "take-profit"
             else:
                 if price >= trade.stop or candle_high >= trade.stop:
                     exit_price = max(price, trade.stop) if price >= trade.stop else trade.stop
-                    reason = "stop-loss"
+                    reason = "trailing-stop" if trade.stop < initial_stop else "stop-loss"
                 elif price <= trade.take_profit or candle_low <= trade.take_profit:
                     exit_price = trade.take_profit if price > trade.take_profit else price
                     reason = "take-profit"
+
+            if exit_price is None and self._time_stop_hit(trade, settings):
+                # Match the backtest's max-hold rule.  Stale positions are
+                # closed at market instead of tying up margin indefinitely.
+                exit_price = price
+                reason = "time-stop"
 
             if exit_price is None:
                 continue
@@ -252,15 +574,55 @@ class TradingEngine:
         self, db: Session, settings: BotSetting, trade: Trade, price: float, reason: str
     ) -> Trade:
         broker = self._broker_for(settings, mode=trade.mode, allow_live_close=True)
-        fill = broker.close_position(
-            trade.symbol, trade.side, trade.qty, price, trade.external_id, trade.leverage
-        )
+        try:
+            fill = broker.close_position(
+                trade.symbol, trade.side, trade.qty, price, trade.external_id, trade.leverage
+            )
+        except Exception as exc:
+            # The exchange may already be flat (manual close, liquidation, or a
+            # previous request that timed out).  Reconcile instead of leaving a
+            # phantom open row that the bot would try to manage forever.
+            remaining: float | None = None
+            try:
+                remaining = broker.position_size(trade.symbol)
+            except Exception as size_exc:
+                logger.warning(
+                    "Could not verify %s position size after close failure: %s",
+                    trade.symbol,
+                    size_exc,
+                )
+            if remaining is not None and abs(remaining) <= max(
+                1e-9, abs(float(trade.qty)) * 1e-6
+            ):
+                try:
+                    broker.cancel_protective_orders(trade.symbol)
+                except Exception:
+                    logger.warning(
+                        "Could not cancel protective orders for flat %s",
+                        trade.symbol,
+                    )
+                fill = Fill(
+                    price=price,
+                    qty=trade.qty,
+                    fee=0.0,
+                    external_id=trade.external_id,
+                )
+                self._log(
+                    db,
+                    "WARNING",
+                    f"Exchange position {display_symbol(trade.symbol)} was already "
+                    f"flat; reconciled trade #{trade.id} without a new fill.",
+                    {"trade_id": trade.id, "close_error": str(exc)[:200]},
+                )
+            else:
+                raise
         direction = 1 if trade.side == "long" else -1
         closed_qty = fill.qty if fill.qty > 0 else trade.qty
         gross = (fill.price - trade.entry) * closed_qty * direction
         fees = trade.fees + fill.fee
         pnl = gross - fees
-        initial_risk = abs(trade.entry - trade.stop) * trade.qty
+        initial_stop = float(trade.initial_stop or trade.stop)
+        initial_risk = abs(trade.entry - initial_stop) * trade.qty
         r_multiple = pnl / initial_risk if initial_risk > 0 else 0.0
 
         trade.exit_price = fill.price
@@ -313,6 +675,12 @@ class TradingEngine:
             structure_timeframe=settings.structure_timeframe,
             entry_timeframe=settings.entry_timeframe,
             htf_trend=analysis.htf_trend,
+            strategy=analysis.strategy,
+            regime=analysis.regime,
+            regime_confidence=analysis.regime_confidence,
+            confidence=analysis.signal_confidence,
+            rejection_reasons="\n".join(analysis.rejection_reasons),
+            indicators=json.dumps(analysis.indicators),
             reasons="\n".join(analysis.reasons),
             components=json.dumps(analysis.components),
             status="new",
@@ -320,7 +688,24 @@ class TradingEngine:
         db.add(signal)
         db.flush()
 
-        decision = evaluate_trade(db, settings, analysis, prices)
+        spread_pct: float | None = None
+        quote_volume: float | None = None
+        try:
+            metrics = self.market.fetch_ticker_metrics(analysis.symbol)
+            if metrics:
+                spread_pct = metrics.get("spread_pct")
+                quote_volume = metrics.get("quote_volume")
+        except Exception as exc:
+            logger.debug("Ticker metrics unavailable for %s: %s", analysis.symbol, exc)
+
+        decision = evaluate_trade(
+            db,
+            settings,
+            analysis,
+            prices,
+            spread_pct=spread_pct,
+            quote_volume=quote_volume,
+        )
         if not decision.allowed:
             signal.status = "rejected"
             signal.reject_reason = decision.reason[:300]
@@ -331,7 +716,7 @@ class TradingEngine:
             )
             notifier.send(
                 f"SIGNAL SKIPPED — {analysis.side.upper()} {display_symbol(analysis.symbol)}\n"
-                f"Score {analysis.score:.0f}/100\n"
+                f"Score {analysis.score:.0f}/100 · confidence {analysis.signal_confidence:.0f}%\n"
                 f"Reason: {decision.reason}"
             )
             return "rejected"
@@ -343,7 +728,12 @@ class TradingEngine:
 
         try:
             broker = self._broker_for(settings)
-            fill = broker.open_position(analysis, decision.qty, settings.leverage)
+            fill = broker.open_position(
+                analysis,
+                decision.qty,
+                settings.leverage,
+                reference_price=prices.get(analysis.symbol),
+            )
         except Exception as exc:
             signal.status = "error"
             signal.reject_reason = str(exc)[:300]
@@ -358,6 +748,7 @@ class TradingEngine:
             qty=fill.qty,
             entry=fill.price,
             stop=analysis.stop,
+            initial_stop=analysis.stop,
             take_profit=analysis.take_profit,
             fees=fill.fee,
             status="open",
@@ -378,6 +769,8 @@ class TradingEngine:
         )
         notifier.send(
             f"TRADE OPENED — {analysis.side.upper()} {display_symbol(analysis.symbol)}\n"
+            f"Strategy: {analysis.strategy} · {analysis.regime} "
+            f"({analysis.signal_confidence:.0f}% confidence)\n"
             f"Score: {analysis.score:.0f}/100\n"
             f"Entry: {fill.price:.6g}\n"
             f"Stop: {analysis.stop:.6g}  ({analysis.risk_pct:.2f}%)\n"
@@ -472,12 +865,16 @@ class TradingEngine:
             prices = {t.symbol: self._safe_price(t.symbol, t.entry) for t in positions}
             snapshot = snapshot_for_settings(db, settings, prices)
             today = daily_realized_pnl(db)
+            effective_max = min(
+                int(settings.max_open_positions),
+                int(RISK_GUARDRAILS["max_open_positions_hard_cap"]),
+            )
             lines = [
                 f"{'PAUSED' if settings.paused else 'RUNNING'} | {'PAPER' if settings.paper_mode else 'LIVE'}",
                 f"Equity: {snapshot.equity:.2f} USDT",
                 f"Open PnL: {snapshot.open_pnl:+.2f} USDT",
                 f"Today realized: {today:+.2f} USDT",
-                f"Open positions: {len(positions)}/{settings.max_open_positions}",
+                f"Open positions: {len(positions)}/{effective_max}",
                 f"Risk/trade: {settings.risk_pct:.2f}% | Leverage: {settings.leverage}x",
                 f"Last scan: {settings.last_scan_at.strftime('%H:%M:%S UTC') if settings.last_scan_at else 'never'}",
             ]
@@ -487,12 +884,20 @@ class TradingEngine:
                 if gate.get("ready")
                 else ("RUNNING" if gate.get("running") else "PENDING")
             )
+            eligible_count = len(gate.get("eligible_symbols") or [])
             lines.append(
                 f"Daily validation: {gate_label} | {gate.get('days', 90)}d, "
-                f"{len(gate.get('symbols', []))} pairs"
+                f"{eligible_count}/{len(gate.get('symbols', []))} pairs eligible"
             )
+            if gate.get("excluded_pairs"):
+                lines.append(
+                    "Excluded: " + ", ".join(str(item) for item in gate["excluded_pairs"][:8])
+                )
             if not gate.get("ready"):
                 lines.append(f"Gate: {gate.get('reason', 'pending')}")
+            today_iso = datetime.now(timezone.utc).date().isoformat()
+            if (settings.daily_stop_date or "").strip() == today_iso:
+                lines.append("Daily loss stop: ACTIVE — no new entries until next UTC day")
             if positions:
                 lines.append("")
                 for trade in positions:

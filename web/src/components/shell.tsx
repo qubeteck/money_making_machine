@@ -22,6 +22,7 @@ import {
   Zap,
 } from "lucide-react";
 import { apiGet, apiPost, errorMessage } from "../lib/api";
+import { apiUrl, assetUrl } from "../lib/config";
 import { cn, fmtPct, timeAgo } from "../lib/format";
 import { usePolling } from "../lib/hooks";
 import type { ActionResponse, ScanTriggerResult, SystemInfo } from "../lib/types";
@@ -53,7 +54,7 @@ const researchNav: NavItem[] = [
 const systemNav: NavItem[] = [
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/diagnostics", label: "Diagnostics", icon: Server },
-  { to: "/ui/docs.html", label: "Documentation", icon: BookOpen, external: true },
+  { to: apiUrl("/ui/docs.html"), label: "Documentation", icon: BookOpen, external: true },
 ];
 
 const allNav = [...workspaceNav, ...researchNav, ...systemNav];
@@ -140,7 +141,7 @@ function Brand({ compact = false }: { compact?: boolean }) {
     <div className="flex items-center gap-3">
       <div className="relative h-10 w-10 shrink-0 overflow-visible rounded-xl border border-emerald-400/25 bg-[#07101f] shadow-lg shadow-emerald-950/30">
         <img
-          src="/ui/logo-192.png"
+          src={assetUrl("logo-192.png")}
           alt="Money Machine"
           className="h-full w-full rounded-[11px] object-cover"
         />
@@ -250,10 +251,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </div>
 
         <div className="flex items-center justify-between px-1 text-[10px] text-slate-600">
-          <a href="/" className="transition hover:text-slate-400">
+          <a href={apiUrl("/")} className="transition hover:text-slate-400">
             Classic dashboard
           </a>
-          <a href="/docs" className="inline-flex items-center gap-1 transition hover:text-slate-400">
+          <a href={apiUrl("/docs")} className="inline-flex items-center gap-1 transition hover:text-slate-400">
             API <ExternalLink className="h-2.5 w-2.5" />
           </a>
         </div>
@@ -474,13 +475,13 @@ export function AppShell() {
                         <Settings className="h-3.5 w-3.5 text-slate-500" /> Settings
                       </button>
                       <a
-                        href="/"
+                        href={apiUrl("/")}
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-slate-300 transition hover:bg-white/5 hover:text-white"
                       >
                         <LayoutDashboard className="h-3.5 w-3.5 text-slate-500" /> Classic dashboard
                       </a>
                       <a
-                        href="/docs"
+                        href={apiUrl("/docs")}
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-slate-300 transition hover:bg-white/5 hover:text-white"
                       >
                         <Server className="h-3.5 w-3.5 text-slate-500" /> API docs

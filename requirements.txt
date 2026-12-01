@@ -11,3 +11,5 @@ ccxt==4.5.92
 python-dotenv==1.2.4
 python-multipart==0.0.33
 httpx==0.28.1
+bcrypt==5.0.0
+python-jose[cryptography]==3.5.0

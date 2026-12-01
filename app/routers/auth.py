@@ -42,6 +42,22 @@ _COOKIE_NAME = "money_machine_token"
 _COOKIE_MAX_AGE = 60 * 60 * 24 * 30
 
 
+def _ui_base() -> str:
+    """Public base path of the React dashboard (empty when served at root)."""
+    base = (get_settings().ui_base_path or "/ui").strip()
+    if not base.startswith("/"):
+        base = "/" + base
+    return base.rstrip("/")
+
+
+def _ui_home() -> str:
+    return f"{_ui_base()}/"
+
+
+def _ui_login() -> str:
+    return f"{_ui_base()}/login"
+
+
 # ------------------------------------------------------------------ helpers
 
 
@@ -85,9 +101,10 @@ def _signed_in_response(
     request: Request,
     user: User,
     message: str,
-    redirect: str = "/ui/",
+    redirect: str = "",
 ) -> Response:
     token = create_session(user.id)
+    target = redirect or _ui_home()
     if _is_ajax(request):
         response: Response = JSONResponse(
             {
@@ -101,28 +118,27 @@ def _signed_in_response(
             }
         )
     else:
-        response = RedirectResponse(url=redirect, status_code=status.HTTP_303_SEE_OTHER)
+        response = RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
     _set_session_cookie(response, token, request)
     return response
 
 
 def _safe_next(raw: str | None) -> str:
     """Only allow same-origin SPA redirects after an external sign-in."""
+    home = _ui_home()
     value = (raw or "").strip()
     if not value.startswith("/") or value.startswith("//"):
-        return "/ui/"
-    if value in {"/ui", "/ui/"}:
-        return "/ui/"
-    if value.startswith("/ui/"):
-        return value
+        return home
+    if value in {"/", "/ui", "/ui/"}:
+        return home
     if value.startswith(("/auth", "/api")):
-        return "/ui/"
-    return "/ui" + value
+        return home
+    return value
 
 
 def _login_error(message: str) -> RedirectResponse:
     return RedirectResponse(
-        url=f"/ui/login?{urlencode({'auth_error': message})}",
+        url=f"{_ui_login()}?{urlencode({'auth_error': message})}",
         status_code=status.HTTP_303_SEE_OTHER,
     )
 
@@ -147,7 +163,10 @@ def _request_origin(request: Request) -> str:
 
 def _google_redirect_uri(request: Request) -> str:
     env = get_settings()
-    return env.google_redirect_uri.strip() or f"{_request_origin(request)}/auth/google/callback"
+    if env.google_redirect_uri.strip():
+        return env.google_redirect_uri.strip()
+    root = env.root_path.strip().rstrip("/")
+    return f"{_request_origin(request)}{root}/auth/google/callback"
 
 
 def _unique_username(db: Session, base: str, fallback: str) -> str:
@@ -226,7 +245,7 @@ async def providers() -> dict:
         "telegram_bot_username": bot_username,
         "google": bool(env.google_client_id and env.google_client_secret),
         "auth_required": bool(env.dashboard_password or env.api_token),
-        "frontend": "/ui/",
+        "frontend": _ui_home(),
     }
 
 
@@ -319,9 +338,9 @@ async def register(request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/google")
-async def google_login(request: Request, next: str = "/ui/"):
+async def google_login(request: Request, next: str = ""):
     env = get_settings()
-    target = _safe_next(next)
+    target = _safe_next(next or _ui_home())
     if not env.google_client_id or not env.google_client_secret:
         return _login_error(
             "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET."
@@ -358,7 +377,7 @@ async def google_callback(
     pending = _pending_oauth.pop(state, None) if state else None
     if not pending:
         return _login_error("Google sign-in expired or the state was invalid. Please try again.")
-    target = _safe_next(str(pending.get("next") or "/ui/"))
+    target = _safe_next(str(pending.get("next") or _ui_home()))
     if error:
         return _login_error("Google sign-in was cancelled.")
     if not code:
@@ -440,7 +459,7 @@ async def _telegram_widget_login(request: Request, db: Session):
         return _oauth_error(request, "Telegram sign-in is not configured.")
 
     body = await _payload(request) if request.method == "POST" else dict(request.query_params)
-    target = _safe_next(str(body.get("next") or request.query_params.get("next") or "/ui/"))
+    target = _safe_next(str(body.get("next") or request.query_params.get("next") or _ui_home()))
     data = _telegram_widget_data(body)
     received_hash = data.pop("hash", "")
     if not data.get("id") or not data.get("auth_date") or not received_hash:
@@ -520,7 +539,7 @@ async def logout(request: Request):
     if _is_ajax(request):
         response: Response = JSONResponse({"ok": True, "message": "Signed out"})
     else:
-        response = RedirectResponse(url="/ui/login", status_code=status.HTTP_303_SEE_OTHER)
+        response = RedirectResponse(url=_ui_login(), status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(_COOKIE_NAME, path="/", httponly=True, samesite="lax")
     return response
 
@@ -629,7 +648,7 @@ async def ws_token(request: Request):
 async def telegram_login_page(request: Request):
     env = get_settings()
     if not env.telegram_bot_token:
-        return RedirectResponse(url="/ui/login", status_code=status.HTTP_303_SEE_OTHER)
+        return RedirectResponse(url=_ui_login(), status_code=status.HTTP_303_SEE_OTHER)
     return templates.TemplateResponse(
         request=request,
         name="telegram_login.html",

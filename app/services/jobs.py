@@ -330,7 +330,7 @@ def record_job_run(
                 started_at=started_at,
                 finished_at=datetime.now(timezone.utc),
                 status=status,
-                message=(message or "")[:4000],
+                message=(message or "")[:20000],
                 duration_seconds=round(float(duration_seconds), 4),
                 attempts=max(1, int(attempts)),
             )

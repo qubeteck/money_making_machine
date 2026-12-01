@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, errorMessage } from "./api";
+import { apiUrl, wsUrl } from "./config";
 
 export type AsyncState<T> = {
   data: T | null;
@@ -162,12 +163,12 @@ export function useTickerStream(): TickerStream {
     const connect = async () => {
       if (disposed) return;
       setStatus((current) => (current === "live" ? current : "connecting"));
-      let wsUrl = "/ws/prices";
+      let socketPath = "/ws/prices";
       let token = "";
       try {
         const credentials = await apiPostWsToken();
         if (disposed) return;
-        if (credentials.ws_url) wsUrl = credentials.ws_url;
+        if (credentials.ws_url) socketPath = credentials.ws_url;
         token = credentials.token || "";
       } catch (cause) {
         if (disposed) return;
@@ -182,9 +183,8 @@ export function useTickerStream(): TickerStream {
         return;
       }
 
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const query = token ? `?token=${encodeURIComponent(token)}` : "";
-      socket = new WebSocket(`${protocol}//${window.location.host}${wsUrl}${query}`);
+      socket = new WebSocket(`${wsUrl(socketPath)}${query}`);
 
       socket.addEventListener("open", () => {
         if (disposed) return;
@@ -245,7 +245,7 @@ export function useTickerStream(): TickerStream {
 }
 
 async function apiPostWsToken(): Promise<import("./types").WsTokenResponse> {
-  const response = await fetch("/auth/ws-token", {
+  const response = await fetch(apiUrl("/auth/ws-token"), {
     method: "POST",
     headers: {
       Accept: "application/json",

@@ -11,13 +11,15 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.db import session_scope
+from app.trading_config import ADAPTIVE, BACKTEST_DEFAULTS
 from app.models import BotLog, JobRun, ScanResult, Signal, Trade
 from app.services.analytics import (
     daily_realized_pnl,
@@ -75,6 +77,10 @@ def _signal_payload(signal: Signal) -> dict:
         components = json.loads(signal.components or "{}")
     except Exception:
         components = {}
+    try:
+        indicator_values = json.loads(signal.indicators or "{}")
+    except Exception:
+        indicator_values = {}
     return {
         "id": signal.id,
         "created_at": _iso(signal.created_at),
@@ -90,6 +96,14 @@ def _signal_payload(signal: Signal) -> dict:
         "components": components,
         "reject_reason": signal.reject_reason or "",
         "htf_trend": signal.htf_trend or "neutral",
+        "strategy": signal.strategy or "trend_following",
+        "regime": signal.regime or "uncertain",
+        "regime_confidence": round(signal.regime_confidence or 0.0, 1),
+        "confidence": round(signal.confidence or 0.0, 1),
+        "indicators": indicator_values,
+        "rejection_reasons": [
+            line for line in (signal.rejection_reasons or "").splitlines() if line.strip()
+        ],
         "trend_timeframe": signal.trend_timeframe,
         "structure_timeframe": signal.structure_timeframe,
         "entry_timeframe": signal.entry_timeframe,
@@ -105,6 +119,9 @@ def _scan_payload(scan: ScanResult) -> dict:
         "trend": scan.htf_trend or "—",
         "structure": scan.structure or "—",
         "score": round(scan.score, 1),
+        "strategy": scan.strategy or "",
+        "regime": scan.regime or "",
+        "confidence": round(scan.confidence or 0.0, 1),
         "status": scan.status,
         "reason": scan.reason or "",
     }
@@ -122,6 +139,7 @@ def _position_payload(trade: Trade, price: float, risk_pct: float) -> dict:
         "entry": trade.entry,
         "current": price,
         "stop": trade.stop,
+        "initial_stop": trade.initial_stop or trade.stop,
         "take_profit": trade.take_profit,
         "unrealized": round(pnl, 4),
         "unrealized_pct": round(pnl_pct, 2),
@@ -301,14 +319,14 @@ async def trades(
 
 
 class BacktestRequest(BaseModel):
-    symbol: str = "BTC/USDT"
-    days: int = Field(default=90, ge=5, le=180)
-    starting_balance: float = Field(default=1000, ge=10)
-    risk_pct: float = Field(default=0.5, ge=0.05, le=5)
-    min_score: float = Field(default=70, ge=0, le=100)
-    leverage: int = Field(default=3, ge=1, le=50)
-    fee_pct: float = Field(default=0.05, ge=0, le=1)
-    slippage_pct: float = Field(default=0.02, ge=0, le=1)
+    symbol: str | None = None
+    days: int | None = None
+    starting_balance: float | None = None
+    risk_pct: float | None = None
+    min_score: float | None = None
+    leverage: int | None = None
+    fee_pct: float | None = None
+    slippage_pct: float | None = None
 
 
 def _backtest_payload(result) -> dict:
@@ -354,26 +372,67 @@ def _backtest_payload(result) -> dict:
 
 @router.post("/backtest")
 async def backtest(payload: BacktestRequest) -> dict:
-    symbol = normalize_symbol(payload.symbol)
-    if not symbol:
-        raise HTTPException(status_code=400, detail="Symbol is required")
+    async with session_scope() as db:
+        settings = await get_bot_settings(db)
+
+    # Resolve payload against current settings; None means "use settings default".
+    def _resolve(payload_field: Any, settings_field: str) -> Any:
+        if payload_field is not None:
+            return payload_field
+        value = getattr(settings, settings_field)
+        # For symbols, normalize the first configured symbol.
+        if settings_field == "symbols":
+            return normalize_symbol(value.split(",")[0])
+        return value
+
+    symbol = normalize_symbol(
+        _resolve(payload.symbol, "symbols")
+        or parse_symbols(settings.symbols)[0]
+        or "BTC/USDT:USDT"
+    )
+    days = _resolve(payload.days, "days") or BACKTEST_DEFAULTS["days"]
+    starting_balance = _resolve(payload.starting_balance, "starting_balance") or float(
+        settings.starting_balance
+    )
+    risk_pct = _resolve(payload.risk_pct, "risk_pct") or float(settings.risk_pct)
+    min_score = _resolve(payload.min_score, "min_score") or float(settings.min_score)
+    leverage = _resolve(payload.leverage, "leverage") or int(settings.leverage)
+    fee_pct = _resolve(payload.fee_pct, "taker_fee_pct") or float(settings.taker_fee_pct)
+    slippage_pct = _resolve(payload.slippage_pct, "slippage_pct") or float(
+        settings.slippage_pct
+    )
+
+    # Use configured timeframes; fall back to code defaults so the runner never fails.
+    entry_timeframe = _resolve(payload.entry_timeframe if hasattr(payload, "entry_timeframe") else None, "entry_timeframe") or str(
+        settings.entry_timeframe
+    )
+    structure_timeframe = _resolve(payload.structure_timeframe if hasattr(payload, "structure_timeframe") else None, "structure_timeframe") or str(
+        settings.structure_timeframe
+    )
+    trend_timeframe = _resolve(payload.trend_timeframe if hasattr(payload, "trend_timeframe") else None, "trend_timeframe") or str(
+        settings.trend_timeframe
+    )
 
     def _run():
         market = get_market()
-        entry = market.fetch_history(symbol, "15m", payload.days)
-        structure = market.fetch_history(symbol, "1h", payload.days + 10)
-        trend = market.fetch_history(symbol, "4h", payload.days + 45)
+        entry = market.fetch_history(symbol, entry_timeframe, days)
+        structure = market.fetch_history(symbol, structure_timeframe, days + 10)
+        trend = market.fetch_history(symbol, trend_timeframe, days + 45)
         return run_backtest(
             symbol,
             entry,
             structure,
             trend,
-            starting_balance=payload.starting_balance,
-            risk_pct=payload.risk_pct,
-            leverage=payload.leverage,
-            min_score=payload.min_score,
-            fee_pct=payload.fee_pct,
-            slippage_pct=payload.slippage_pct,
+            starting_balance=starting_balance,
+            risk_pct=risk_pct,
+            leverage=leverage,
+            min_score=min_score,
+            fee_pct=fee_pct,
+            slippage_pct=slippage_pct,
+            session_filter=settings.session_filter,
+            session_start_utc=settings.session_start_utc,
+            session_end_utc=settings.session_end_utc,
+            allow_alternatives=bool(settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]),
         )
 
     try:

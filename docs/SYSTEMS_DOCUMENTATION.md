@@ -237,8 +237,9 @@ For a short, the logic is mirrored.
 Target:
 
 - `entry ± 2R` by default, where `R` is the stop distance.
-- The target is fixed; there is no trailing stop or partial exit in the current
-  engine.
+- The target is fixed at 2R. The bot also applies an ATR trailing stop after
+  +1R in both paper and live monitoring; the exchange keeps the original
+  structural stop as a disaster backup.
 
 Position size:
 
@@ -979,10 +980,12 @@ configured retention period. Copy backups off the host.
 3. **No funding/liquidation model** — backtests and paper PnL ignore funding,
    liquidation, and margin calls.
 4. **No partial fills/queue modeling** — live market orders fill differently.
-5. **No funding-rate or exchange-reconciliation loop** — the local journal can
-   drift from the exchange.
-6. **No exchange-side trailing stop** — the target is fixed at 2R and the stop is
-   structural.
+5. **Exchange reconciliation is not continuous** — startup and failed-close
+   reconciliation exist, but the local journal can still drift if the exchange
+   is changed manually while the process is running.
+6. **No exchange-side trailing stop** — the target is fixed at 2R and the
+   exchange stop stays structural; trailing is enforced by the bot and is lost
+   if the process is down.
 7. **Session filter is fixed UTC** — it does not adjust for daylight saving.
 8. **Backtest is approximate** — one position at a time, no portfolio capital
    competition, no realistic margin engine.

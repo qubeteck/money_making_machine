@@ -1,3 +1,5 @@
+import { apiUrl } from "./config";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: string;
@@ -48,7 +50,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(apiUrl(path), {
       method: options.method ?? "GET",
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),

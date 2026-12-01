@@ -18,6 +18,8 @@ A self-hosted, Telegram-controlled **MEXC USDT-perpetual** trading bot with:
 
 > **Full system, strategy, and calendar documentation:** [`docs/SYSTEMS_DOCUMENTATION.md`](docs/SYSTEMS_DOCUMENTATION.md)
 
+> **Configuration architecture:** [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md)
+
 ---
 
 ## Table of contents
@@ -179,6 +181,10 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 notepad .env
 ```
+
+systems restart "
+systemctl restart money-machine "
+
 
 At minimum, for a first paper run you can leave `.env` as-is. The app will:
 

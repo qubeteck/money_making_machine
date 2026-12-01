@@ -12,7 +12,7 @@ from app.config import BASE_DIR, get_settings
 from app.models import BotLog, BotSetting, EquitySnapshot, ScanResult, Signal
 from app.services.analytics import daily_realized_pnl, open_positions, performance, snapshot_for_settings
 from app.services.market import display_symbol
-from app.services.settings import get_bot_settings
+from app.services.settings import get_bot_settings, settings_metadata
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
 
@@ -133,10 +133,12 @@ def base_context(request: Request, db: Session, settings: object = None) -> dict
         )
 
     env = get_settings()
+    config = settings_metadata()
     return {
         "request": request,
         "settings": settings,
         "env": env,
+        "config": config,
         "positions": positions,
         "enriched_positions": enriched_positions,
         "scans": list(scans.values()),

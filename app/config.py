@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.trading_config import BOOTSTRAP_FIELDS, TRADING_DEFAULTS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -17,6 +20,16 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8000
+
+    # Public sub-path when the app is reverse-proxied under a prefix
+    # (for example "/trading/api"). Used by FastAPI for docs and OpenAPI URLs.
+    # nginx must strip this prefix before forwarding requests.
+    root_path: str = ""
+
+    # Public base path of the React dashboard, used for post-login redirects
+    # and OAuth error pages. Keep the default for the built-in /ui dashboard.
+    # For a separately hosted Vite build under /trading use "/trading".
+    ui_base_path: str = "/ui"
 
     # Dashboard basic auth. Leave password empty to disable (local development only).
     dashboard_username: str = "admin"
@@ -35,7 +48,8 @@ class Settings(BaseSettings):
     trust_proxy_headers: bool = False
 
     # Comma-separated browser origins allowed to call the API (e.g. a separate frontend).
-    cors_origins: str = "https://ids.diredawa.et/tradingbot"
+    # Leave empty for the built-in same-origin dashboard.
+    cors_origins: str = ""
 
     # Server-Sent Events cadence for the live command center.
     sse_interval_seconds: int = 5
@@ -101,12 +115,13 @@ class Settings(BaseSettings):
     # and the response is expected in a structured format the engine can consume.
     openai_api_key: str = ""
 
-    scan_interval_seconds: int = 20
+    scan_interval_seconds: int = 60
     market_cache_seconds: int = 15
 
     # Daily pre-signal validation gate. On the first process start of each UTC day,
-    # every configured pair is backtested before scans may evaluate setups or place
-    # new trades. Open positions are still managed while the gate is pending.
+    # every configured pair is backtested. Pairs passing coverage and quality are
+    # eligible for new entries; excluded pairs are skipped while open positions
+    # are still managed.
     daily_backtest_enabled: bool = True
     daily_backtest_days: int = 90
     # How often the scheduler checks whether the daily gate is ready. The first
@@ -114,12 +129,92 @@ class Settings(BaseSettings):
     daily_backtest_check_seconds: int = 300
     daily_backtest_retry_minutes: int = 30
 
+    # ------------------------------------------------------------------
+    # Trading bootstrap
+    # ------------------------------------------------------------------
+    # These values are written to the database only when the settings row is
+    # created for the first time. After that, the Settings UI / REST API /
+    # Telegram are the source of truth. Set them in .env to make a fresh
+    # deployment start with the right symbols and risk without editing code.
+    trading_symbols: str = str(TRADING_DEFAULTS["symbols"])
+    trading_trend_timeframe: str = str(TRADING_DEFAULTS["trend_timeframe"])
+    trading_structure_timeframe: str = str(TRADING_DEFAULTS["structure_timeframe"])
+    trading_entry_timeframe: str = str(TRADING_DEFAULTS["entry_timeframe"])
+    trading_risk_pct: float = float(TRADING_DEFAULTS["risk_pct"])
+    trading_max_daily_loss_pct: float = float(TRADING_DEFAULTS["max_daily_loss_pct"])
+    trading_max_open_positions: int = int(TRADING_DEFAULTS["max_open_positions"])
+    trading_min_score: float = float(TRADING_DEFAULTS["min_score"])
+    trading_leverage: int = int(TRADING_DEFAULTS["leverage"])
+    trading_starting_balance: float = float(TRADING_DEFAULTS["starting_balance"])
+    trading_taker_fee_pct: float = float(TRADING_DEFAULTS["taker_fee_pct"])
+    trading_slippage_pct: float = float(TRADING_DEFAULTS["slippage_pct"])
+    trading_session_filter: bool = bool(TRADING_DEFAULTS["session_filter"])
+    trading_session_start_utc: int = int(TRADING_DEFAULTS["session_start_utc"])
+    trading_session_end_utc: int = int(TRADING_DEFAULTS["session_end_utc"])
+
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
     )
+
+
+def effective_config(runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the *effective* configuration by merging the three layers.
+
+    Precedence (highest to lowest):
+    1. **Runtime settings** supplied by the caller (typically from the
+       ``bot_settings`` database row — Settings UI / REST API / Telegram).
+    2. **Environment bootstrap** from ``.env`` ``TRADING_*`` variables (applied only
+       when the ``bot_settings`` row is created for the first time).
+    3. **Code defaults** from ``app.trading_config`` (hard-coded fallbacks).
+
+    This is useful for diagnostics, API responses, and ensuring the UI displays the
+    currently-active values regardless of which layer provided them.
+
+    Args:
+        runtime: Optional dict of runtime settings from the database. If ``None``,
+            the function falls back to env bootstrap + code defaults only.
+
+    Returns:
+        Merged dict with runtime values overriding env bootstrap and code defaults.
+    """
+    # Code defaults (lowest precedence — always the same).
+    code_defaults: dict[str, Any] = {
+        "symbols": str(TRADING_DEFAULTS["symbols"]),
+        "trend_timeframe": str(TRADING_DEFAULTS["trend_timeframe"]),
+        "structure_timeframe": str(TRADING_DEFAULTS["structure_timeframe"]),
+        "entry_timeframe": str(TRADING_DEFAULTS["entry_timeframe"]),
+        "risk_pct": float(TRADING_DEFAULTS["risk_pct"]),
+        "max_daily_loss_pct": float(TRADING_DEFAULTS["max_daily_loss_pct"]),
+        "max_open_positions": int(TRADING_DEFAULTS["max_open_positions"]),
+        "min_score": float(TRADING_DEFAULTS["min_score"]),
+        "leverage": int(TRADING_DEFAULTS["leverage"]),
+        "starting_balance": float(TRADING_DEFAULTS["starting_balance"]),
+        "taker_fee_pct": float(TRADING_DEFAULTS["taker_fee_pct"]),
+        "slippage_pct": float(TRADING_DEFAULTS["slippage_pct"]),
+        "session_filter": bool(TRADING_DEFAULTS["session_filter"]),
+        "session_start_utc": int(TRADING_DEFAULTS["session_start_utc"]),
+        "session_end_utc": int(TRADING_DEFAULTS["session_end_utc"]),
+    }
+
+    # Environment bootstrap (medium precedence — used only on first start).
+    # These values come from the TRADING_* variables in .env.  Keeping this
+    # layer separate from the code defaults makes the diagnostics endpoint show
+    # what a fresh deployment will actually use.
+    env = get_settings()
+    env_bootstrap: dict[str, Any] = {
+        field: getattr(env, f"trading_{field}") for field in BOOTSTRAP_FIELDS
+    }
+
+    # Runtime overrides (highest precedence).
+    effective = dict(code_defaults)  # shallow copy
+    effective.update(env_bootstrap)
+    if runtime is not None:
+        effective.update(runtime)
+
+    return effective
 
 
 @lru_cache(maxsize=1)

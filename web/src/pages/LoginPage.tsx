@@ -13,6 +13,7 @@ import {
   User,
 } from "lucide-react";
 import { ApiError, apiPost, errorMessage } from "../lib/api";
+import { apiUrl, APP_BASE, assetUrl } from "../lib/config";
 import { cn } from "../lib/format";
 import { useAuth } from "../context/auth";
 import { AlertBanner, Button, Field, inputClass } from "../components/ui";
@@ -86,10 +87,8 @@ export function LoginPage() {
   const telegramWidgetAvailable = Boolean(
     providers?.telegram_widget && telegramBotUsername,
   );
-  const nextPath = from.startsWith("/ui")
-    ? from
-    : `/ui${from === "/" ? "/" : from.startsWith("/") ? from : `/${from}`}`;
-  const googleHref = `/auth/google?next=${encodeURIComponent(nextPath)}`;
+  const nextPath = `${APP_BASE}${from === "/" ? "/" : from.startsWith("/") ? from : `/${from}`}`;
+  const googleHref = apiUrl(`/auth/google?next=${encodeURIComponent(nextPath)}`);
   const headline = useMemo(
     () => (screen === "login" ? "Welcome back" : "Create your access"),
     [screen],
@@ -268,7 +267,7 @@ export function LoginPage() {
         <div className="hidden lg:block">
           <div className="mb-10 flex items-center gap-3">
             <img
-              src="/ui/logo-192.png"
+              src={assetUrl("logo-192.png")}
               alt="Money Machine logo"
               className="h-12 w-12 rounded-xl border border-emerald-400/25 object-cover shadow-lg shadow-emerald-950/40"
             />
@@ -341,7 +340,7 @@ export function LoginPage() {
         <div className="mx-auto w-full max-w-md">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
             <img
-              src="/ui/logo-192.png"
+              src={assetUrl("logo-192.png")}
               alt="Money Machine logo"
               className="h-11 w-11 rounded-xl border border-emerald-400/25 object-cover shadow-lg shadow-emerald-950/40"
             />
@@ -647,10 +646,10 @@ export function LoginPage() {
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="h-3 w-3" /> HttpOnly session cookie
             </span>
-            <a href="/auth/login" className="transition hover:text-slate-400">
+            <a href={apiUrl("/auth/login")} className="transition hover:text-slate-400">
               Classic sign in
             </a>
-            <a href="/" className="transition hover:text-slate-400">
+            <a href={apiUrl("/")} className="transition hover:text-slate-400">
               Legacy dashboard
             </a>
           </div>

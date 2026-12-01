@@ -12,6 +12,7 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/app/data
+      - ./web/dist:/app/web/dist
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
       interval: 30s

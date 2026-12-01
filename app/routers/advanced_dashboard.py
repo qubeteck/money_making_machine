@@ -32,13 +32,15 @@ from app.services.analytics import (
 )
 from app.services.market import display_symbol, get_market, normalize_symbol, get_ticker_snapshot_cache
 from app.services.settings import get_bot_settings, parse_symbols
+from app.trading_config import VALID_TIMEFRAMES
 from app.web import latest_scan_map
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["advanced-dashboard"])
 
-ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "4h", "8h", "1d"}
+# Alias for the central validation set; see app.services.settings.VALID_TIMEFRAMES.
+ALLOWED_TIMEFRAMES = VALID_TIMEFRAMES
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -214,9 +216,14 @@ async def advanced_signals(limit: int = 12) -> list[dict]:
                     "created_at": _iso(signal.created_at),
                     "symbol": display_symbol(signal.symbol),
                     "side": "BUY" if signal.side == "long" else "SELL",
-                    "strategy": f"{trend} · {signal.structure_timeframe}",
+                    "strategy": signal.strategy
+                    or f"{trend} · {signal.structure_timeframe}",
+                    "regime": signal.regime or "uncertain",
+                    "regime_confidence": round(signal.regime_confidence or 0.0, 1),
                     "tf": signal.entry_timeframe,
-                    "confidence": round(signal.score, 1),
+                    "confidence": round(
+                        signal.confidence or signal.score or 0.0, 1
+                    ),
                     "status": (signal.status or "new").upper(),
                     "entry": signal.entry,
                     "stop": signal.stop,
@@ -257,6 +264,9 @@ async def advanced_dashboard_snapshot() -> dict:
                 "trend": scan.htf_trend if scan else "—",
                 "structure": scan.structure if scan else "—",
                 "score": round(scan.score, 1) if scan else 0.0,
+                "strategy": scan.strategy if scan else "",
+                "regime": scan.regime if scan else "",
+                "confidence": round(scan.confidence, 1) if scan else 0.0,
                 "status": scan.status if scan else "pending",
                 "updated_at": _iso(scan.created_at) if scan else None,
             })
@@ -410,13 +420,31 @@ async def advanced_stream(request: Request) -> StreamingResponse:
 
 @router.get("/api/advanced/candles", response_model=CandlesResponse)
 async def advanced_candles(
-    symbol: str = "BTC/USDT",
-    timeframe: str = "15m",
+    symbol: str | None = None,
+    timeframe: str | None = None,
     limit: int = 120,
 ) -> dict:
-    timeframe = timeframe.lower()
-    if timeframe not in ALLOWED_TIMEFRAMES:
-        raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {timeframe}")
+    # Default symbol to first configured in bot_settings; timeframe to entry_timeframe.
+    with session_scope() as db:
+        settings = get_bot_settings(db)
+    if symbol is None:
+        parsed = parse_symbols(settings.symbols)
+        symbol = parsed[0] if parsed else "BTC/USDT:USDT"
+    else:
+        normalized = normalize_symbol(symbol)
+        if not normalized:
+            raise HTTPException(status_code=400, detail="Symbol is required")
+        symbol = normalized
+
+    if timeframe is None:
+        entry_tf = str(settings.entry_timeframe)
+        if entry_tf not in VALID_TIMEFRAMES:
+            entry_tf = "15m"
+    else:
+        entry_tf = timeframe.lower()
+
+    if entry_tf not in VALID_TIMEFRAMES:
+        raise HTTPException(status_code=400, detail=f"Unsupported timeframe: {entry_tf}")
     limit = max(20, min(300, limit))
     normalized = normalize_symbol(symbol)
     if not normalized:

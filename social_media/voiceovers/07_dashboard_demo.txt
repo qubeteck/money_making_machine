@@ -1,0 +1,19 @@
+This is the command center.
+
+Overview gives you equity, daily P&L, open P&L, win rate, signals today, the equity curve, open positions, and risk guardrails.
+
+Command Center is the live operations view: SSE streaming, account cards, allocation, MEXC candles, market scans, positions, signals, recent jobs, and runtime counters.
+
+Trades is the full journal, with filters, P&L, R multiple, and exit reason.
+
+Signals shows the confluence score breakdown and the reason a setup was executed or rejected.
+
+Live Prices is a WebSocket ticker for every configured market.
+
+Backtest lets you run the strategy on MEXC history with fees and slippage.
+
+Settings controls symbols, timeframes, risk, sessions, Telegram chat ID, execution mode, and the emergency stop.
+
+Diagnostics shows system health, API docs, metrics, and runtime status.
+
+I develop fully automated systems - including a full dashboard and Telegram bots - using AI-assisted development. This is my Money Machine, and it's one of the most useful systems I've built. Paper mode is the default. No profit promises.

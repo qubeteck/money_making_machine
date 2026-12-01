@@ -77,7 +77,9 @@ TRADING_DEFAULTS: Final[dict[str, Any]] = {
 # Validation bounds shared by the HTML form, the React UI, the REST API and
 # Telegram. ``step`` is only used by the UI.
 TRADING_LIMITS: Final[dict[str, dict[str, Any]]] = {
-    "risk_pct": {"min": 0.05, "max": 5.0, "step": 0.01, "label": "Risk per trade %"},
+    # A single trade must never be able to consume the whole daily loss
+    # budget.  The portfolio heat cap below enforces the same rule at runtime.
+    "risk_pct": {"min": 0.05, "max": 2.0, "step": 0.01, "label": "Risk per trade %"},
     "max_daily_loss_pct": {
         "min": 0.1,
         "max": 20.0,
@@ -86,7 +88,7 @@ TRADING_LIMITS: Final[dict[str, dict[str, Any]]] = {
     },
     "max_open_positions": {
         "min": 1,
-        "max": 10,
+        "max": 4,
         "step": 1,
         "label": "Max open positions",
         "integer": True,
@@ -141,10 +143,16 @@ BOOTSTRAP_FIELDS: Final[tuple[str, ...]] = (
 # Backtest defaults
 # ---------------------------------------------------------------------------
 
-BACKTEST_DEFAULTS: Final[dict[str, int]] = {
+BACKTEST_DEFAULTS: Final[dict[str, Any]] = {
     "days": 90,
     "min_days": 5,
     "max_days": 180,
+    # Quality gates applied after coverage validation.  A pair is eligible for
+    # new entries only when it has a positive, sufficiently sampled edge.
+    "min_trades": 20,
+    "min_return_pct": 0.0,
+    "min_profit_factor": 1.0,
+    "max_drawdown_pct": 20.0,
 }
 
 # ---------------------------------------------------------------------------
@@ -196,6 +204,11 @@ STRATEGY: Final[dict[str, Any]] = {
     # Trade management.
     "rr_target": 2.0,
     "max_hold_bars": 96,
+    # Live scan history windows.  The backtester uses the same windows so the
+    # regime detector sees the same amount of context in both modes.
+    "live_trend_candles": 320,
+    "live_structure_candles": 320,
+    "live_entry_candles": 240,
     # Backtest warm-up indexes and sizing floor.
     "backtest_min_entry_candles": 100,
     "backtest_min_trend_index": 200,
@@ -203,6 +216,66 @@ STRATEGY: Final[dict[str, Any]] = {
     "backtest_min_entry_index": 59,
     "backtest_entry_warmup_bars": 60,
     "backtest_min_notional_usdt": 5.0,
+}
+
+# ---------------------------------------------------------------------------
+# Market-regime detection
+# ---------------------------------------------------------------------------
+
+# These constants drive ``app/strategy/regime.py``.  They are intentionally
+# conservative: a "trending" label requires both EMA alignment and an ADX
+# reading above the weak/strong boundary.  Volatility is classified by the
+# percentile of recent ATR%, not by a single hard-coded percentage, so the
+# same rules work across BTC, ETH, gold and index CFDs.
+REGIME: Final[dict[str, Any]] = {
+    "adx_period": 14,
+    "adx_weak": 18.0,
+    "adx_trend": 25.0,
+    "rsi_period": 14,
+    "bollinger_period": 20,
+    "bollinger_std": 2.0,
+    "breakout_lookback": 20,
+    "breakout_volume_multiplier": 1.2,
+    "atr_percentile_lookback": 120,
+    "high_vol_percentile": 0.85,
+    "low_vol_percentile": 0.25,
+    "extreme_vol_percentile": 0.97,
+    "min_trend_candles": 60,
+    "min_structure_candles": 30,
+    "min_entry_candles": 30,
+}
+
+# ---------------------------------------------------------------------------
+# Adaptive strategy layer
+# ---------------------------------------------------------------------------
+
+# The adaptive layer keeps the proven multi-timeframe SMC strategy as the
+# primary entry engine.  Regime detection decides whether the environment is
+# suitable, scales risk, and can hand control to the breakout / mean-reversion
+# candidates.  Alternative entries are paper-only by default: they must be
+# backtested and promoted deliberately before they can run live.
+ADAPTIVE: Final[dict[str, Any]] = {
+    "enabled": True,
+    # A signal must clear both the confluence score and this confidence floor.
+    "min_confidence": 55.0,
+    # Risk is multiplied by these factors when volatility is elevated.
+    "high_vol_risk_multiplier": 0.5,
+    "extreme_vol_risk_multiplier": 0.25,
+    # Alternative entry engines.  They are allowed in paper mode only.
+    "allow_alt_in_paper": True,
+    "breakout_stop_atr": 1.0,
+    "breakout_min_adx": 18.0,
+    "mean_reversion_stop_atr": 0.9,
+    "mean_reversion_rr": 1.5,
+    "mean_reversion_max_adx": 22.0,
+    # Exit management.
+    "trailing_stop_enabled": True,
+    "trailing_trigger_r": 1.0,
+    "trailing_atr_mult": 1.5,
+    # Execution-quality guards.
+    "max_spread_pct": 0.15,
+    "min_quote_volume_usdt": 5_000_000.0,
+    "max_daily_trades": 12,
 }
 
 # ---------------------------------------------------------------------------
@@ -217,4 +290,21 @@ RISK_GUARDRAILS: Final[dict[str, Any]] = {
     "max_stop_pct": 4.0,
     "leverage_notional_factor": 0.95,
     "qty_precision": 6,
+    # Hard portfolio limits.  These override a larger database setting so a
+    # stale or manually edited row cannot re-create the one-sided 10-position
+    # book that produced the November drawdown.
+    "max_open_positions_hard_cap": 4,
+    "max_portfolio_heat_pct": 2.0,
+    "max_same_direction_positions": 3,
+    "max_positions_per_group": 2,
+    "correlation_groups": {
+        "crypto_majors": ("BTC", "ETH", "SOL", "XRP"),
+        "metals": ("XAU", "XAG"),
+        "indices": ("NAS100", "SPY", "SPX", "US30", "US500"),
+        "energy": ("USOIL", "WTI", "BRENT"),
+        "fx": ("JPY", "EUR", "GBP", "AUD", "CAD", "CHF"),
+    },
+    "max_spread_pct": float(ADAPTIVE["max_spread_pct"]),
+    "min_quote_volume_usdt": float(ADAPTIVE["min_quote_volume_usdt"]),
+    "max_daily_trades": int(ADAPTIVE["max_daily_trades"]),
 }

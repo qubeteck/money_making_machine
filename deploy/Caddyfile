@@ -1,4 +1,4 @@
-{$DOMAIN:localhost} {
+{$DOMAIN:ids.diredawa.et} {
 	reverse_proxy money-machine:8000 {
 		# Preserve streaming for Server-Sent Events.
 		flush_interval -1

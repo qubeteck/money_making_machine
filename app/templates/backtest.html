@@ -6,7 +6,7 @@
   <div class="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Research lab</div>
   <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">Backtest</h1>
   <p class="mt-1 max-w-3xl text-sm text-slate-500">
-    Replay the 4H trend / 1H structure / 15M trigger engine on MEXC history. Results are approximate: no funding, no partial fills, and stops are assumed to fill at the stop unless the candle gaps through it.
+    Replay the {{ config.strategy.rr_target }}R engine on MEXC history using trend timeframe {{ settings.trend_timeframe }} / structure timeframe {{ settings.structure_timeframe }} / entry timeframe {{ settings.entry_timeframe }}. Results are approximate: no funding, no partial fills, and stops are assumed to fill at the stop unless the candle gaps through it.
   </p>
 </div>
 
@@ -22,35 +22,35 @@
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label class="field-label" for="days">Days</label>
-          <input class="field" id="days" name="days" type="number" min="5" max="180" value="{{ form.days }}">
+          <input class="field" id="days" name="days" type="number" min="{{ config.backtest.min_days }}" max="{{ config.backtest.max_days }}" value="{{ form.days }}">
         </div>
         <div>
           <label class="field-label" for="starting_balance">Start balance</label>
-          <input class="field" id="starting_balance" name="starting_balance" type="number" min="10" step="10" value="{{ form.starting_balance }}">
+          <input class="field" id="starting_balance" name="starting_balance" type="number" min="{{ config.limits.starting_balance.min }}" max="{{ config.limits.starting_balance.max }}" step="{{ config.limits.starting_balance.step }}" value="{{ form.starting_balance }}">
         </div>
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label class="field-label" for="risk_pct">Risk %</label>
-          <input class="field" id="risk_pct" name="risk_pct" type="number" min="0.05" max="5" step="0.05" value="{{ form.risk_pct }}">
+          <input class="field" id="risk_pct" name="risk_pct" type="number" min="{{ config.limits.risk_pct.min }}" max="{{ config.limits.risk_pct.max }}" step="{{ config.limits.risk_pct.step }}" value="{{ form.risk_pct }}">
         </div>
         <div>
           <label class="field-label" for="leverage">Leverage</label>
-          <input class="field" id="leverage" name="leverage" type="number" min="1" max="50" value="{{ form.leverage }}">
+          <input class="field" id="leverage" name="leverage" type="number" min="{{ config.limits.leverage.min }}" max="{{ config.limits.leverage.max }}" step="{{ config.limits.leverage.step }}" value="{{ form.leverage }}">
         </div>
       </div>
       <div>
         <label class="field-label" for="min_score">Min confluence score</label>
-        <input class="field" id="min_score" name="min_score" type="number" min="0" max="100" step="1" value="{{ form.min_score }}">
+        <input class="field" id="min_score" name="min_score" type="number" min="{{ config.limits.min_score.min }}" max="{{ config.limits.min_score.max }}" step="{{ config.limits.min_score.step }}" value="{{ form.min_score }}">
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
           <label class="field-label" for="fee_pct">Fee / side %</label>
-          <input class="field" id="fee_pct" name="fee_pct" type="number" min="0" max="1" step="0.01" value="{{ form.fee_pct }}">
+          <input class="field" id="fee_pct" name="fee_pct" type="number" min="{{ config.limits.taker_fee_pct.min }}" max="{{ config.limits.taker_fee_pct.max }}" step="{{ config.limits.taker_fee_pct.step }}" value="{{ form.fee_pct }}">
         </div>
         <div>
           <label class="field-label" for="slippage_pct">Slippage %</label>
-          <input class="field" id="slippage_pct" name="slippage_pct" type="number" min="0" max="1" step="0.01" value="{{ form.slippage_pct }}">
+          <input class="field" id="slippage_pct" name="slippage_pct" type="number" min="{{ config.limits.slippage_pct.min }}" max="{{ config.limits.slippage_pct.max }}" step="{{ config.limits.slippage_pct.step }}" value="{{ form.slippage_pct }}">
         </div>
       </div>
       <button class="btn btn-primary w-full" type="submit">

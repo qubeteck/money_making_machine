@@ -28,24 +28,24 @@
         <div>
           <label class="field-label" for="trend_timeframe">Trend filter</label>
           <select class="field" id="trend_timeframe" name="trend_timeframe">
-            {% for tf in ['1h','4h','8h','1d'] %}<option value="{{ tf }}" {{ 'selected' if settings.trend_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
+            {% for tf in config.timeframe_options.trend %}<option value="{{ tf }}" {{ 'selected' if settings.trend_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
           </select>
         </div>
         <div>
           <label class="field-label" for="structure_timeframe">Structure timeframe</label>
           <select class="field" id="structure_timeframe" name="structure_timeframe">
-            {% for tf in ['15m','30m','1h','4h'] %}<option value="{{ tf }}" {{ 'selected' if settings.structure_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
+            {% for tf in config.timeframe_options.structure %}<option value="{{ tf }}" {{ 'selected' if settings.structure_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
           </select>
         </div>
         <div>
           <label class="field-label" for="entry_timeframe">Execution timeframe</label>
           <select class="field" id="entry_timeframe" name="entry_timeframe">
-            {% for tf in ['1m','5m','15m','30m'] %}<option value="{{ tf }}" {{ 'selected' if settings.entry_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
+            {% for tf in config.timeframe_options.entry %}<option value="{{ tf }}" {{ 'selected' if settings.entry_timeframe == tf else '' }}>{{ tf }}</option>{% endfor %}
           </select>
         </div>
         <div>
           <label class="field-label" for="min_score">Minimum confluence score</label>
-          <input class="field" id="min_score" name="min_score" type="number" min="0" max="100" step="1" value="{{ settings.min_score }}">
+          <input class="field" id="min_score" name="min_score" type="number" min="{{ config.limits.min_score.min }}" max="{{ config.limits.min_score.max }}" step="{{ config.limits.min_score.step }}" value="{{ settings.min_score }}">
         </div>
       </div>
 
@@ -56,31 +56,31 @@
       <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div>
           <label class="field-label" for="risk_pct">Risk per trade %</label>
-          <input class="field" id="risk_pct" name="risk_pct" type="number" min="0.05" max="5" step="0.05" value="{{ settings.risk_pct }}">
+          <input class="field" id="risk_pct" name="risk_pct" type="number" min="{{ config.limits.risk_pct.min }}" max="{{ config.limits.risk_pct.max }}" step="{{ config.limits.risk_pct.step }}" value="{{ settings.risk_pct }}">
         </div>
         <div>
           <label class="field-label" for="max_daily_loss_pct">Daily loss stop %</label>
-          <input class="field" id="max_daily_loss_pct" name="max_daily_loss_pct" type="number" min="0.1" max="20" step="0.1" value="{{ settings.max_daily_loss_pct }}">
+          <input class="field" id="max_daily_loss_pct" name="max_daily_loss_pct" type="number" min="{{ config.limits.max_daily_loss_pct.min }}" max="{{ config.limits.max_daily_loss_pct.max }}" step="{{ config.limits.max_daily_loss_pct.step }}" value="{{ settings.max_daily_loss_pct }}">
         </div>
         <div>
           <label class="field-label" for="max_open_positions">Max open positions</label>
-          <input class="field" id="max_open_positions" name="max_open_positions" type="number" min="1" max="10" value="{{ settings.max_open_positions }}">
+          <input class="field" id="max_open_positions" name="max_open_positions" type="number" min="{{ config.limits.max_open_positions.min }}" max="{{ config.limits.max_open_positions.max }}" step="{{ config.limits.max_open_positions.step }}" value="{{ settings.max_open_positions }}">
         </div>
         <div>
           <label class="field-label" for="leverage">Leverage cap</label>
-          <input class="field" id="leverage" name="leverage" type="number" min="1" max="50" value="{{ settings.leverage }}">
+          <input class="field" id="leverage" name="leverage" type="number" min="{{ config.limits.leverage.min }}" max="{{ config.limits.leverage.max }}" step="{{ config.limits.leverage.step }}" value="{{ settings.leverage }}">
         </div>
         <div>
           <label class="field-label" for="starting_balance">Paper starting balance</label>
-          <input class="field" id="starting_balance" name="starting_balance" type="number" min="10" step="10" value="{{ settings.starting_balance }}">
+          <input class="field" id="starting_balance" name="starting_balance" type="number" min="{{ config.limits.starting_balance.min }}" max="{{ config.limits.starting_balance.max }}" step="{{ config.limits.starting_balance.step }}" value="{{ settings.starting_balance }}">
         </div>
         <div>
           <label class="field-label" for="taker_fee_pct">Taker fee % / side</label>
-          <input class="field" id="taker_fee_pct" name="taker_fee_pct" type="number" min="0" max="1" step="0.01" value="{{ settings.taker_fee_pct }}">
+          <input class="field" id="taker_fee_pct" name="taker_fee_pct" type="number" min="{{ config.limits.taker_fee_pct.min }}" max="{{ config.limits.taker_fee_pct.max }}" step="{{ config.limits.taker_fee_pct.step }}" value="{{ settings.taker_fee_pct }}">
         </div>
         <div>
           <label class="field-label" for="slippage_pct">Slippage % / fill</label>
-          <input class="field" id="slippage_pct" name="slippage_pct" type="number" min="0" max="1" step="0.01" value="{{ settings.slippage_pct }}">
+          <input class="field" id="slippage_pct" name="slippage_pct" type="number" min="{{ config.limits.slippage_pct.min }}" max="{{ config.limits.slippage_pct.max }}" step="{{ config.limits.slippage_pct.step }}" value="{{ settings.slippage_pct }}">
         </div>
       </div>
 
@@ -96,11 +96,11 @@
         </div>
         <div>
           <label class="field-label" for="session_start_utc">Session start (UTC hour)</label>
-          <input class="field" id="session_start_utc" name="session_start_utc" type="number" min="0" max="23" value="{{ settings.session_start_utc }}">
+          <input class="field" id="session_start_utc" name="session_start_utc" type="number" min="{{ config.limits.session_start_utc.min }}" max="{{ config.limits.session_start_utc.max }}" step="{{ config.limits.session_start_utc.step }}" value="{{ settings.session_start_utc }}">
         </div>
         <div>
           <label class="field-label" for="session_end_utc">Session end (UTC hour)</label>
-          <input class="field" id="session_end_utc" name="session_end_utc" type="number" min="0" max="23" value="{{ settings.session_end_utc }}">
+          <input class="field" id="session_end_utc" name="session_end_utc" type="number" min="{{ config.limits.session_end_utc.min }}" max="{{ config.limits.session_end_utc.max }}" step="{{ config.limits.session_end_utc.step }}" value="{{ settings.session_end_utc }}">
         </div>
         <div class="sm:col-span-2">
           <label class="field-label" for="telegram_chat_id">Telegram chat ID</label>

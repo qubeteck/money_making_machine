@@ -4,23 +4,32 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "");
-  const BACKEND = env.VITE_BACKEND_URL || "https://ids.diredawa.et/tradingbot/api";
+
+  // Backend origin only (no path). nginx exposes the API under <base>/api and
+  // strips the prefix before forwarding to FastAPI.
+  const BACKEND = env.VITE_BACKEND_URL || "http://127.0.0.1:8000";
+
+  // Public sub-path the dashboard is served from. Keep this in sync with the
+  // `location /trading/` block in nginx.
+  const BASE = env.VITE_BASE_PATH || "/trading/";
+  const API_PREFIX = `${BASE.replace(/\/+$/, "")}/api`;
 
   return {
-    base: "/ui/",
+    base: BASE,
     plugins: [react(), tailwindcss()],
     server: {
       host: "127.0.0.1",
       port: 5173,
       strictPort: true,
-      allowedHosts: ["ids.diredawa.et"],
+      allowedHosts: ["localhost", "127.0.0.1", "ids.diredawa.et"],
       proxy: {
-        "/api": { target: BACKEND, changeOrigin: false },
-        "/auth": { target: BACKEND, changeOrigin: false },
-        "/health": { target: BACKEND, changeOrigin: false },
-        "/metrics": { target: BACKEND, changeOrigin: false },
-        "/v1": { target: BACKEND, changeOrigin: false },
-        "/ws": { target: BACKEND.replace(/^http/, "ws"), ws: true, changeOrigin: false },
+        // Dev only: /trading/api/<path> -> http://127.0.0.1:8000/<path>
+        [API_PREFIX]: {
+          target: BACKEND,
+          changeOrigin: true,
+          ws: true,
+          rewrite: (path) => path.slice(API_PREFIX.length) || "/",
+        },
       },
     },
     build: {

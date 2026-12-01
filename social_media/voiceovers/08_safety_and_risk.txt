@@ -1,0 +1,11 @@
+The most important part of an automated trading system isn't the entry. It's the guardrails.
+
+Paper mode is the default. Live trading needs two separate decisions: the environment switch, and arming live mode. Live always starts paused.
+
+Risk per trade is 0.5% by default. The stop comes from structure plus ATR. The target is 2R. One position per market. Maximum two open positions. Daily loss stop at 2%. Three losses trigger a six-hour cooldown. Leverage is a notional cap, not a risk multiplier.
+
+Before new entries, the daily validation gate backtests every configured pair. If coverage fails, signals stay blocked.
+
+And if something goes wrong, the kill switch closes every open position and pauses the engine.
+
+I build fully automated systems with a full dashboard and Telegram bots, using AI. This is my Money Machine - a very useful system. Automation doesn't remove risk. Paper trade first. No profit guarantees. This is not financial advice.

@@ -55,3 +55,106 @@ Checks passed: production build, Ruff, 23 tests, and full desktop/mobile Playwri
 
 
 is it my systems current strategy is the best or please update my current Systems Strategy to "Regime-adaptive, volatility-scaled trend continuation with better exits"
+
+
+
+
+
+i need to migrate my  full backend  Systems/pythons  to  nestjs because please create one .md files that is used to describe all steps and full to do list  along my full migration steps. andcontinue  create new nestjs systems 
+
+
+
+
+i have only one vps and my vps is working to multiple systems without problems for example i am using these proxy nginx the python system is working correctly in console and telegram after deployments but the dashboard is very hard to deploy 
+server {
+        server_name ids.diredawa.et 38.247.141.187;
+        location / {
+                 proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+    }
+location /api/ {
+        proxy_pass http://127.0.0.1:5000/;
+        proxy_http_version 1.1;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+    }
+
+    location /nodeapi/ {
+        proxy_pass http://127.0.0.1:5002;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_set_header Host $host;
+ proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+location /fayda_id/ {
+        proxy_pass http://127.0.0.1:4000/;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+ proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+# Money Machine UI
+     location /trading/api {
+        proxy_pass http://localhost:8000;
+    }
+location  /trading {
+    proxy_pass http://0.0.0.0:8000;
+  proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+
+      location /id-search/ {
+        proxy_pass http://127.0.0.1:3001;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_set_header Host $host;
+ proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    listen [::]:443 ssl ipv6only=on; # managed by Certbot
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/ids.diredawa.et/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/ids.diredawa.et/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+server {
+    if ($host = ids.diredawa.et) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+        listen 80 default_server;
+         listen [::]:80 default_server;
+        server_name ids.diredawa.et 38.247.141.187;
+    return 404; # managed by Certbot
+
+
+}   please fix my pythons and vite to make full seprate systems make the vite systems fully working frontend and make the pythons fully working backend please tell me what to do and the simplest and fasts ways 

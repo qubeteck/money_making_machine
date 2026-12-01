@@ -7,6 +7,7 @@ from typing import Sequence
 
 from app.strategy import indicators
 from app.strategy.adaptive import analyze_adaptive
+from app.strategy.confluence import _in_session, _signal_confidence
 from app.strategy.regime import RegimeState, detect_regime
 from app.strategy.structure import (
     StructureEvent,
@@ -153,14 +154,16 @@ def _regime_at(
     setup being tested, so the adaptive regime gate sees the same kind of candle
     context as the live scan loop.
     """
+    # Use the same history depth as the live engine (320/320/240 candles).
+    # This keeps EMA200, ADX and ATR-percentile values aligned with live scans.
     trend_window = trend_candles[
-        max(0, trend_index - int(REGIME["min_trend_candles"]) + 1) : trend_index + 1
+        max(0, trend_index - int(STRATEGY["live_trend_candles"]) + 1) : trend_index + 1
     ]
     structure_window = structure_candles[
-        max(0, structure_index - int(REGIME["min_structure_candles"]) + 1) : structure_index + 1
+        max(0, structure_index - int(STRATEGY["live_structure_candles"]) + 1) : structure_index + 1
     ]
     entry_window = entry_candles[
-        max(0, entry_index - int(REGIME["min_entry_candles"]) + 1) : entry_index + 1
+        max(0, entry_index - int(STRATEGY["live_entry_candles"]) + 1) : entry_index + 1
     ]
     return detect_regime(
         candles_by_tf={
@@ -188,6 +191,10 @@ def _adaptive_setup_at(
     entry_index: int,
     min_score: float,
     rr_target: float,
+    session_filter: bool,
+    session_start_utc: int,
+    session_end_utc: int,
+    allow_alternatives: bool,
 ) -> dict | None:
     """Run the regime-based adaptive entry candidates for a single bar.
 
@@ -196,14 +203,18 @@ def _adaptive_setup_at(
     regime when the trend engine does not produce a qualified setup.
     """
     trend_window = trend_candles[
-        max(0, trend_index - int(STRATEGY["min_trend_candles"]) + 1) : trend_index + 1
+        max(0, trend_index - int(STRATEGY["live_trend_candles"]) + 1) : trend_index + 1
     ]
     structure_window = structure_candles[
-        max(0, structure_index - int(STRATEGY["min_structure_candles"]) + 1) : structure_index + 1
+        max(0, structure_index - int(STRATEGY["live_structure_candles"]) + 1) : structure_index + 1
     ]
     entry_window = entry_candles[
-        max(0, entry_index - int(STRATEGY["min_entry_candles"]) + 1) : entry_index + 1
+        max(0, entry_index - int(STRATEGY["live_entry_candles"]) + 1) : entry_index + 1
     ]
+    now = datetime.fromtimestamp(
+        entry_candles[entry_index].ts + timeframe_seconds(entry_tf),
+        tz=timezone.utc,
+    )
     analysis, _diagnostics = analyze_adaptive(
         symbol=symbol,
         candles_by_tf={
@@ -215,13 +226,13 @@ def _adaptive_setup_at(
         structure_tf=structure_tf,
         entry_tf=entry_tf,
         min_score=min_score,
-        session_filter=False,
-        session_start_utc=int(TRADING_DEFAULTS["session_start_utc"]),
-        session_end_utc=int(TRADING_DEFAULTS["session_end_utc"]),
+        session_filter=session_filter,
+        session_start_utc=session_start_utc,
+        session_end_utc=session_end_utc,
         rr_target=rr_target,
-        now=None,
+        now=now,
         min_confidence=float(ADAPTIVE["min_confidence"]),
-        allow_alternatives=True,
+        allow_alternatives=allow_alternatives,
     )
     if analysis is None or not analysis.qualified:
         return None
@@ -311,6 +322,10 @@ def run_backtest(
     slippage_pct: float = float(TRADING_DEFAULTS["slippage_pct"]),
     rr_target: float = float(STRATEGY["rr_target"]),
     max_hold_bars: int = int(STRATEGY["max_hold_bars"]),
+    session_filter: bool = bool(TRADING_DEFAULTS["session_filter"]),
+    session_start_utc: int = int(TRADING_DEFAULTS["session_start_utc"]),
+    session_end_utc: int = int(TRADING_DEFAULTS["session_end_utc"]),
+    allow_alternatives: bool = True,
 ) -> BacktestResult:
     """Approximate, conservative vector of the live strategy. No funding, no partial fills."""
     entry_candles = list(entry_candles)
@@ -339,6 +354,8 @@ def run_backtest(
     e_atr = indicators.atr(e_highs, e_lows, e_closes, STRATEGY["atr_period"])
     e_ema20 = indicators.ema(e_closes, STRATEGY["ema_fast"])
     e_vol_avg = indicators.volume_sma(e_volumes, STRATEGY["volume_lookback"])
+    e_rsi = indicators.rsi(e_closes, int(REGIME["rsi_period"]))
+    e_adx = indicators.adx(e_highs, e_lows, e_closes, int(REGIME["adx_period"]))
 
     t_closes = [c.close for c in trend_candles]
     t_ema50 = indicators.ema(t_closes, STRATEGY["ema_slow"])
@@ -394,6 +411,10 @@ def run_backtest(
             or i < STRATEGY["backtest_entry_warmup_bars"]
         ):
             return None
+        if session_filter:
+            hour = datetime.fromtimestamp(now_time, tz=timezone.utc).hour
+            if not _in_session(hour, session_start_utc, session_end_utc):
+                return None
         ema50 = t_ema50[t_idx]
         ema200 = t_ema200[t_idx]
         if ema50 is None or ema200 is None:
@@ -498,6 +519,21 @@ def run_backtest(
         if score < effective_min_score:
             return None
 
+        rsi_value = e_rsi[i] or 50.0
+        adx_value = max(regime.adx, e_adx[i] or 0.0)
+        volume_ratio = e_volumes[i] / vol_avg if vol_avg > 0 else 0.0
+        confidence = _signal_confidence(
+            score,
+            regime,
+            rsi_value,
+            adx_value,
+            rr_target,
+            volume_ratio,
+            direction,
+        )
+        if confidence < float(ADAPTIVE["min_confidence"]):
+            return None
+
         if direction == 1:
             stop = _stop_for_long(price, atr_value, entry_candles, i, e_swings, e_near or s_near)
         else:
@@ -509,6 +545,7 @@ def run_backtest(
             "side": "long" if direction == 1 else "short",
             "direction": direction,
             "score": score,
+            "confidence": confidence,
             "stop": stop,
             "take_profit": price + direction * rr_target * risk_distance,
             "regime": regime,
@@ -537,6 +574,10 @@ def run_backtest(
                 entry_index=i,
                 min_score=min_score,
                 rr_target=rr_target,
+                session_filter=session_filter,
+                session_start_utc=session_start_utc,
+                session_end_utc=session_end_utc,
+                allow_alternatives=allow_alternatives,
             )
         if setup is None:
             i += 1
@@ -569,12 +610,38 @@ def run_backtest(
         exit_price: float | None = None
         exit_reason = ""
         exit_index = i + 1
+        current_stop = stop
+        trailing_enabled = bool(ADAPTIVE["trailing_stop_enabled"])
+        trailing_trigger_r = float(ADAPTIVE["trailing_trigger_r"])
+        trailing_atr_mult = float(ADAPTIVE["trailing_atr_mult"])
         for j in range(i + 1, min(len(entry_candles), i + 2 + max_hold_bars)):
             candle = entry_candles[j]
+
+            # Move the bot-side stop using only the previous closed candle.
+            # This avoids using the current bar's low/high after setting a new
+            # stop from the current close.
+            if trailing_enabled:
+                prior = entry_candles[j - 1]
+                prior_atr = e_atr[j - 1] or 0.0
+                favorable = (prior.close - entry) * direction
+                if prior_atr > 0 and favorable >= trailing_trigger_r * risk_distance:
+                    candidate = prior.close - direction * trailing_atr_mult * prior_atr
+                    minimum_move = 0.1 * prior_atr
+                    if direction == 1 and candidate > current_stop + minimum_move:
+                        current_stop = candidate
+                    elif direction == -1 and candidate < current_stop - minimum_move:
+                        current_stop = candidate
+
             if direction == 1:
-                if candle.low <= stop:
-                    exit_price = min(candle.open, stop) if candle.open < stop else stop
-                    exit_reason = "stop-loss"
+                if candle.low <= current_stop:
+                    exit_price = (
+                        min(candle.open, current_stop)
+                        if candle.open < current_stop
+                        else current_stop
+                    )
+                    exit_reason = (
+                        "trailing-stop" if current_stop > stop else "stop-loss"
+                    )
                     exit_index = j
                     break
                 if candle.high >= take_profit:
@@ -583,9 +650,15 @@ def run_backtest(
                     exit_index = j
                     break
             else:
-                if candle.high >= stop:
-                    exit_price = max(candle.open, stop) if candle.open > stop else stop
-                    exit_reason = "stop-loss"
+                if candle.high >= current_stop:
+                    exit_price = (
+                        max(candle.open, current_stop)
+                        if candle.open > current_stop
+                        else current_stop
+                    )
+                    exit_reason = (
+                        "trailing-stop" if current_stop < stop else "stop-loss"
+                    )
                     exit_index = j
                     break
                 if candle.low <= take_profit:
@@ -595,13 +668,13 @@ def run_backtest(
                     break
             if j >= i + max_hold_bars:
                 exit_price = candle.close
-                exit_reason = "time-exit"
+                exit_reason = "time-stop"
                 exit_index = j
                 break
 
         if exit_price is None:
             exit_price = entry_candles[min(i + max_hold_bars, len(entry_candles) - 1)].close
-            exit_reason = "time-exit"
+            exit_reason = "time-stop"
             exit_index = min(i + max_hold_bars, len(entry_candles) - 1)
 
         exit_fill = exit_price * (1 - direction * slippage_pct / 100.0)

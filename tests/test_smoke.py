@@ -413,4 +413,266 @@ def test_sqlite_backup_service() -> None:
     target = backup_sqlite(keep_days=14)
     assert target.exists()
     assert target.stat().st_size > 0
-    target.unlink()
+
+
+def test_daily_gate_quality_rejects_negative_edge() -> None:
+    from types import SimpleNamespace
+
+    from app.services.daily_backtest import DailyBacktestGate
+
+    gate = DailyBacktestGate()
+    good = SimpleNamespace(
+        trades=30,
+        return_pct=1.25,
+        profit_factor=1.3,
+        max_drawdown_pct=10.0,
+    )
+    ok, reason = gate._quality_ok(good)
+    assert ok, reason
+
+    negative = SimpleNamespace(
+        trades=30,
+        return_pct=-1.80,
+        profit_factor=0.82,
+        max_drawdown_pct=10.0,
+    )
+    ok, reason = gate._quality_ok(negative)
+    assert not ok
+    assert "return" in reason
+    assert "profit factor" in reason
+
+    thin = SimpleNamespace(
+        trades=5,
+        return_pct=2.0,
+        profit_factor=2.0,
+        max_drawdown_pct=3.0,
+    )
+    ok, reason = gate._quality_ok(thin)
+    assert not ok
+    assert "trades" in reason
+
+
+def test_backtest_regime_window_uses_shared_config() -> None:
+    from app.strategy.backtest import _regime_at
+    from app.strategy.types import Candle
+    from app.trading_config import REGIME, STRATEGY
+
+    # The old code read a key that did not exist in REGIME and crashed scans.
+    assert int(REGIME["min_structure_candles"]) > 0
+    assert int(STRATEGY["live_trend_candles"]) >= 200
+    candles = [
+        Candle(ts=index * 900, open=100.0, high=101.0, low=99.0, close=100.0, volume=1.0)
+        for index in range(260)
+    ]
+    state = _regime_at(
+        trend_candles=candles,
+        structure_candles=candles,
+        entry_candles=candles,
+        trend_tf="1h",
+        structure_tf="15m",
+        entry_tf="15m",
+        trend_index=220,
+        structure_index=220,
+        entry_index=220,
+    )
+    assert state.regime in {
+        "trending_bullish",
+        "trending_bearish",
+        "breakout",
+        "ranging",
+        "high_volatility",
+        "low_volatility",
+        "uncertain",
+    }
+
+
+def test_paper_broker_uses_live_reference_price() -> None:
+    from app.brokers.base import BrokerError
+    from app.brokers.paper import PaperBroker
+    from app.strategy.confluence import Analysis
+
+    def analysis(stop: float) -> Analysis:
+        return Analysis(
+            symbol="SOL/USDT:USDT",
+            side="short",
+            entry=100.0,
+            stop=stop,
+            take_profit=98.0,
+            rr=2.0,
+            score=80.0,
+            qualified=True,
+            htf_trend="bearish",
+            structure="bearish",
+            trigger="sweep",
+            zone_label="",
+            reasons=[],
+            components={},
+            candle_ts=0,
+            price=100.0,
+            atr=1.0,
+            risk_distance=1.0,
+            risk_pct=1.0,
+            regime="trending_bearish",
+            signal_confidence=70.0,
+        )
+
+    broker = PaperBroker(fee_pct=0.0, slippage_pct=0.1)
+    fill = broker.open_position(analysis(stop=101.0), 1.0, 3, reference_price=99.0)
+    assert fill.price == pytest.approx(99.0 * (1 - 0.001))
+
+    with pytest.raises(BrokerError):
+        broker.open_position(analysis(stop=98.5), 1.0, 3, reference_price=99.0)
+
+
+def test_mexc_stop_attempts_never_fall_back_to_market() -> None:
+    import threading
+
+    from app.brokers.base import BrokerError
+    from app.brokers.mexc import MexcBroker
+
+    calls: list[tuple[str, float | None]] = []
+
+    class FakeExchange:
+        def price_to_precision(self, symbol: str, price: float) -> str:
+            return f"{price:.2f}"
+
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            calls.append((order_type, price))
+            raise RuntimeError("variant unsupported")
+
+    broker = MexcBroker.__new__(MexcBroker)
+    broker._lock = threading.RLock()
+    broker.exchange = FakeExchange()
+
+    with pytest.raises(BrokerError):
+        broker._place_stop_market("SOL/USDT:USDT", "sell", 1.0, 98.0)
+
+    assert calls
+    assert all(not (order_type == "market" and price is None) for order_type, price in calls)
+
+
+def test_risk_portfolio_guardrails() -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.db import Base
+    from app.models import BotSetting, Trade
+    from app.services.risk import evaluate_trade
+    from app.strategy.confluence import Analysis
+
+    def make_analysis(symbol: str, side: str) -> Analysis:
+        stop = 99.0 if side == "long" else 101.0
+        return Analysis(
+            symbol=symbol,
+            side=side,
+            entry=100.0,
+            stop=stop,
+            take_profit=102.0 if side == "long" else 98.0,
+            rr=2.0,
+            score=80.0,
+            qualified=True,
+            htf_trend="bearish" if side == "short" else "bullish",
+            structure="structure",
+            trigger="trigger",
+            zone_label="",
+            reasons=[],
+            components={},
+            candle_ts=0,
+            price=100.0,
+            atr=1.0,
+            risk_distance=1.0,
+            risk_pct=1.0,
+            regime="trending_bearish" if side == "short" else "trending_bullish",
+            signal_confidence=70.0,
+        )
+
+    def make_db(open_trades: list[tuple[str, str, float]]) -> tuple[Session, BotSetting]:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        db = Session(engine)
+        settings = BotSetting(
+            id=1,
+            symbols="SOL/USDT:USDT",
+            paper_mode=True,
+            max_open_positions=10,
+            risk_pct=0.5,
+            max_daily_loss_pct=2.0,
+            starting_balance=1000.0,
+            leverage=3,
+            taker_fee_pct=0.05,
+            slippage_pct=0.02,
+            min_score=0.0,
+            paused=False,
+        )
+        db.add(settings)
+        for symbol, side, stop in open_trades:
+            db.add(
+                Trade(
+                    symbol=symbol,
+                    side=side,
+                    qty=10.0,
+                    entry=100.0,
+                    stop=stop,
+                    initial_stop=stop,
+                    take_profit=102.0 if side == "long" else 98.0,
+                    status="open",
+                    mode="paper",
+                    leverage=3,
+                )
+            )
+        db.flush()
+        return db, settings
+
+    # Three shorts in different groups: the fourth same-direction trade is blocked.
+    db, settings = make_db(
+        [
+            ("XAU/USDT:USDT", "short", 99.5),
+            ("JPY/USDT:USDT", "short", 99.5),
+            ("NAS100/USDT:USDT", "short", 99.5),
+        ]
+    )
+    decision = evaluate_trade(
+        db, settings, make_analysis("SOL/USDT:USDT", "short"), {"SOL/USDT:USDT": 100.0}
+    )
+    assert not decision.allowed
+    assert "Same-direction" in decision.reason
+    db.close()
+
+    # Two crypto majors already open: a third crypto position is blocked by the
+    # correlation-group cap even though the direction cap is not reached.
+    db, settings = make_db(
+        [
+            ("BTC/USDT:USDT", "long", 99.5),
+            ("ETH/USDT:USDT", "long", 99.5),
+        ]
+    )
+    decision = evaluate_trade(
+        db, settings, make_analysis("SOL/USDT:USDT", "long"), {"SOL/USDT:USDT": 100.0}
+    )
+    assert not decision.allowed
+    assert "Correlation group" in decision.reason
+    db.close()
+
+    # Two trades with 0.85% open risk each leave only 0.3% heat; a new 0.5%
+    # trade is rejected by the 2% portfolio-heat cap.
+    db, settings = make_db(
+        [
+            ("XAU/USDT:USDT", "long", 99.15),
+            ("JPY/USDT:USDT", "long", 99.15),
+        ]
+    )
+    decision = evaluate_trade(
+        db, settings, make_analysis("SOL/USDT:USDT", "long"), {"SOL/USDT:USDT": 100.0}
+    )
+    assert not decision.allowed
+    assert "Portfolio heat" in decision.reason
+
+    from datetime import datetime, timezone
+
+    settings.daily_stop_date = datetime.now(timezone.utc).date().isoformat()
+    decision = evaluate_trade(
+        db, settings, make_analysis("SOL/USDT:USDT", "long"), {"SOL/USDT:USDT": 100.0}
+    )
+    assert not decision.allowed
+    assert "Daily loss stop" in decision.reason
+    db.close()

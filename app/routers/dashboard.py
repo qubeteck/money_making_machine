@@ -25,6 +25,7 @@ from app.services.settings import (
 )
 from app.services.telegram_bot import parse_chat_ids
 from app.strategy.backtest import run_backtest
+from app.trading_config import ADAPTIVE
 from app.web import base_context, latest_scan_map, log_rows, signal_rows, templates
 
 router = APIRouter()
@@ -158,14 +159,36 @@ async def backtest_page(request: Request):
 @router.post("/backtest")
 async def backtest_run(request: Request):
     form = await request.form()
-    days = max(5, min(180, int(float(form.get("days", 90)))))
-    symbol = normalize_symbol(str(form.get("symbol", "BTC/USDT")))
-    starting_balance = max(10.0, float(form.get("starting_balance", 1000)))
-    risk_pct = max(0.05, min(5.0, float(form.get("risk_pct", 0.5))))
-    min_score = max(0.0, min(100.0, float(form.get("min_score", 70))))
-    leverage = max(1, min(50, int(float(form.get("leverage", 3)))))
-    fee_pct = max(0.0, min(1.0, float(form.get("fee_pct", 0.05))))
-    slippage_pct = max(0.0, min(1.0, float(form.get("slippage_pct", 0.02))))
+    # Use settings defaults; fall back to code defaults if form is empty.
+    with session_scope() as db:
+        settings = get_bot_settings(db)
+
+    days = max(5, min(180, int(float(form.get("days", str(settings.days)))))) if form.get("days") else int(settings.days)
+    symbol_raw = form.get("symbol", "")
+    if symbol_raw:
+        symbol = normalize_symbol(str(symbol_raw))
+    else:
+        # No symbol supplied; use the first configured symbol from DB.
+        with session_scope() as db2:
+            s2 = get_bot_settings(db2)
+        symbols = parse_symbols(s2.symbols)
+        symbol = normalize_symbol(symbols[0]) if symbols else "BTC/USDT:USDT"
+
+    starting_balance = max(
+        10.0,
+        float(form.get("starting_balance", str(settings.starting_balance))),
+    )
+    risk_pct = max(0.05, min(5.0, float(form.get("risk_pct", str(settings.risk_pct)))))
+    min_score = max(0.0, min(100.0, float(form.get("min_score", str(settings.min_score)))))
+    leverage = max(
+        1, min(50, int(float(form.get("leverage", str(settings.leverage)))))
+    )
+    fee_pct = max(
+        0.0, min(1.0, float(form.get("fee_pct", str(settings.taker_fee_pct))))
+    )
+    slippage_pct = max(
+        0.0, min(1.0, float(form.get("slippage_pct", str(settings.slippage_pct))))
+    )
     form_values = {
         "symbol": display_symbol(symbol),
         "days": days,
@@ -183,9 +206,9 @@ async def backtest_run(request: Request):
 
     def _run():
         market = get_market()
-        entry = market.fetch_history(symbol, "15m", days)
-        structure = market.fetch_history(symbol, "1h", days + 10)
-        trend = market.fetch_history(symbol, "4h", days + 45)
+        entry = market.fetch_history(symbol, str(settings.entry_timeframe), days)
+        structure = market.fetch_history(symbol, str(settings.structure_timeframe), days + 10)
+        trend = market.fetch_history(symbol, str(settings.trend_timeframe), days + 45)
         return run_backtest(
             symbol,
             entry,
@@ -197,6 +220,10 @@ async def backtest_run(request: Request):
             min_score=min_score,
             fee_pct=fee_pct,
             slippage_pct=slippage_pct,
+            session_filter=settings.session_filter,
+            session_start_utc=settings.session_start_utc,
+            session_end_utc=settings.session_end_utc,
+            allow_alternatives=bool(settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]),
         )
 
     try:

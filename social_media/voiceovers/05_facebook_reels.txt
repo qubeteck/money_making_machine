@@ -1,0 +1,13 @@
+Most trading bots fail for one reason: they focus on entries and ignore risk.
+
+This system starts with the higher timeframe. 4-hour trend, 1-hour structure, 15-minute trigger.
+
+It grades every setup from 0 to 100 and only acts above the threshold.
+
+Then the risk engine sets the stop, sizes the position, caps the daily loss, and pauses after three losses.
+
+You can see everything in the dashboard, and control it from Telegram: status, positions, pause, resume, and a kill switch.
+
+I develop fully automated systems - including a full dashboard and Telegram bots - using AI-assisted development. This is my Money Machine, and it's one of the most useful systems I've built.
+
+Paper mode is the default. No profit guarantees. Trade safe.

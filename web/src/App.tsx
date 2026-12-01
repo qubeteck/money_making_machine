@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ChartCandlestick, Loader2 } from "lucide-react";
+import { APP_BASE } from "./lib/config";
 import { AuthProvider, useAuth } from "./context/auth";
 import { ToastProvider } from "./context/toast";
 import { AppShell } from "./components/shell";
@@ -75,7 +76,7 @@ function AppRoutes() {
 
 export function App() {
   return (
-    <BrowserRouter basename="/ui">
+    <BrowserRouter basename={APP_BASE || "/"}>
       <ToastProvider>
         <AuthProvider>
           <AppRoutes />
