@@ -325,7 +325,7 @@ def run_backtest(
     session_filter: bool = bool(TRADING_DEFAULTS["session_filter"]),
     session_start_utc: int = int(TRADING_DEFAULTS["session_start_utc"]),
     session_end_utc: int = int(TRADING_DEFAULTS["session_end_utc"]),
-    allow_alternatives: bool = True,
+    allow_alternatives: bool = False,
 ) -> BacktestResult:
     """Approximate, conservative vector of the live strategy. No funding, no partial fills."""
     entry_candles = list(entry_candles)

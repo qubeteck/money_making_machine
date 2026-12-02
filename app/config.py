@@ -122,7 +122,7 @@ class Settings(BaseSettings):
     # every configured pair is backtested. Pairs passing coverage and quality are
     # eligible for new entries; excluded pairs are skipped while open positions
     # are still managed.
-    daily_backtest_enabled: bool = True
+    daily_backtest_enabled: bool = False
     daily_backtest_days: int = 90
     # How often the scheduler checks whether the daily gate is ready. The first
     # check runs immediately at startup; failed validations retry after this delay.

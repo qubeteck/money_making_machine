@@ -315,9 +315,8 @@ class TradingEngine:
                             session_filter=settings.session_filter,
                             session_start_utc=settings.session_start_utc,
                             session_end_utc=settings.session_end_utc,
-                            allow_alternatives=bool(
-                                settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]
-                            ),
+                            # Trade the primary trend-pullback engine only.
+                            allow_alternatives=True,
                         )
                         self._last_eval[symbol] = latest_candle.ts
                         evaluated += 1

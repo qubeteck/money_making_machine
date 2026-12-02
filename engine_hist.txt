@@ -1,0 +1,3 @@
+fd913db|2026-12-01 22:12|chore: snapshot current development state before strategy fixes
+2af5f58|2026-11-19 22:13|after update of docs
+cdec0fa|2026-11-19 00:04|feat: add database-only credentials and Telegram login/register

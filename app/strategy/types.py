@@ -62,5 +62,16 @@ def timeframe_seconds(timeframe: str) -> int:
         raise ValueError(f"Unsupported timeframe: {timeframe}") from exc
 
 
+def history_days(timeframe: str, candles: int) -> int:
+    """Return the whole days needed to hold *candles* at *timeframe*.
+
+    Backtest history must include enough warm-up candles for the 200-period
+    trend EMA.  A 90-day backtest on a daily trend needs roughly 290 daily
+    candles, not the 135 that the old fixed ``days + 45`` fetch provided.
+    """
+    seconds = timeframe_seconds(timeframe)
+    return max(1, (max(1, int(candles)) * seconds + 86399) // 86400)
+
+
 def candle_close_ts(candle: Candle, timeframe: str) -> int:
     return candle.ts + timeframe_seconds(timeframe)

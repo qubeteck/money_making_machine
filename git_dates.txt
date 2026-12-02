@@ -1,0 +1,17 @@
+4e62c3d|2026-12-01 23:01|fix: unblock long signals and unify bot settings (P0/P1)
+e5cf6f3|2026-12-01 22:12|docs: add full bot diagnosis and recommendations report
+fd913db|2026-12-01 22:12|chore: snapshot current development state before strategy fixes
+ae68e09|2026-11-29 00:46|Add adaptive trading strategy design doc and UI surfaces
+c3610a4|2026-11-28 00:28|P1-02: Warn about Uvicorn multi-worker scheduler duplication - Added warning when Uvicorn WORKERS > 1, noting each worker starts its own APScheduler instance - Jobs (scan, backup, daily backtest) may duplicate across workers - Recommended deployment: single worker or dedicated scheduler process
+a5807b3|2026-11-28 00:24|P1-01: Redis-backed sessions and rate limiter with in-memory fallback
+31ffac9|2026-11-28 00:14|P0-05: JWT_SECRET is now required; fallback to DASHBOARD_PASSWORD removed - _jwt_secret() exclusively uses the jwt_secret setting - Raises ValueError when JWT_SECRET is missing and authentication is active - Prevents silent token signing with the dashboard password or nothing
+420823d|2026-11-28 00:09|P0-04: add exchange-side stop/tp orders in MexcBroker.open_position - Place reduce-only stop-loss and take-profit on MEXC after entry - Prices from bot-computed analysis or ATR/RR fallbacks - Orders survive process restarts; errors logged and propagated
+f9b1c5f|2026-11-28 00:01|P0-01: commit app/trading_config.py and add missing users migration
+fc4f6a8|2026-11-20 23:20|Update: sync frontend and backend changes
+fa17211|2026-11-19 22:20|feat: daily backtest gate + docs serving + telegram docs + CSP + config updates - Add DAILY_BACKTEST_ENABLED/DAYS/CHECK/RETRY env vars and public_base_url - Create app/services/daily_backtest.py with gate status, coverage checks, retry - Wire gate into engine scan loop and status_text, /api/v1/system, /api/v1/dashboard - Add /ui/docs.html route in spa.py and Documentation nav in shell.tsx - Add 📚 Docs button and /docs handler in TelegramService, with FSInputFile and PUBLIC_BASE_URL - Update CSP to allow Google Fonts domains - Add daily_backtest gate to SystemInfo types and ui_api payloads - Add env vars to .env.example - Update docs/SYSTEMS_DOCUMENTATION.md with gate and Telegram docs - Update web/docs.html with new gate section, inventory, scheduler, Telegram commands - Add retry env setting in test_smoke.py to avoid gate blocking CI - Build, compile, QA ready
+2af5f58|2026-11-19 22:13|after update of docs
+9f332e9|2026-11-19 21:38|docs: add systems, strategy, and calendar guide
+d7d1aac|2026-11-19 21:37|feat: add React dashboard and social sign-in
+db85fb8|2026-11-19 00:30|fix: .env formatting
+0cfc47c|2026-11-19 00:15|fix: database autoincrement and auth middleware
+cdec0fa|2026-11-19 00:04|feat: add database-only credentials and Telegram login/register

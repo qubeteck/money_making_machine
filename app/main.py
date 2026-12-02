@@ -396,15 +396,16 @@ async def lifespan(app: FastAPI):
     set_telegram_service_instance(telegram)
 
     scheduler = AsyncIOScheduler(timezone="UTC")
-    scheduler.add_job(
-        _daily_backtest_job,
-        "interval",
-        seconds=max(60, settings.daily_backtest_check_seconds),
-        id="daily_backtest",
-        max_instances=1,
-        coalesce=True,
-        next_run_time=datetime.now(timezone.utc),
-    )
+    if settings.daily_backtest_enabled:
+        scheduler.add_job(
+            _daily_backtest_job,
+            "interval",
+            seconds=max(60, settings.daily_backtest_check_seconds),
+            id="daily_backtest",
+            max_instances=1,
+            coalesce=True,
+            next_run_time=datetime.now(timezone.utc),
+        )
     scheduler.add_job(
         _scan_job,
         "interval",

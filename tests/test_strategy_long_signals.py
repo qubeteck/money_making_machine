@@ -13,7 +13,8 @@ from __future__ import annotations
 from app.strategy.confluence import _strategy_label, analyze
 from app.strategy.regime import classify_regime
 from app.strategy.structure import StructureEvent, last_aligned_event
-from app.strategy.types import Candle
+from app.strategy.types import Candle, history_days
+from app.trading_config import TRADING_DEFAULTS
 
 
 def _candles(closes: list[float], tf_seconds: int, volumes: list[float] | None = None) -> list[Candle]:
@@ -113,6 +114,18 @@ def test_regime_stays_bullish_during_pullback_below_ema20() -> None:
 
     assert state.direction == 1
     assert state.regime == "trending_bullish"
+
+
+def test_short_timeframe_defaults_and_history_window() -> None:
+    assert TRADING_DEFAULTS["trend_timeframe"] == "1d"
+    assert TRADING_DEFAULTS["structure_timeframe"] == "1h"
+    assert TRADING_DEFAULTS["entry_timeframe"] == "5m"
+    assert TRADING_DEFAULTS["session_filter"] is False
+
+    # A 90-day backtest on a daily trend needs 200 warm-up daily candles.
+    assert history_days("1d", 200) == 200
+    assert history_days("4h", 200) == 34
+    assert history_days("1h", 200) == 9
 
 
 def test_primary_strategy_label_is_stable() -> None:

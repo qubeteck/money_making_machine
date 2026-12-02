@@ -161,10 +161,10 @@ class MarketData:
     def fetch_ohlcv(self, symbol: str, timeframe: str, limit: int = 300, use_cache: bool = True) -> list[Candle]:
         symbol = normalize_symbol(symbol)
         key = (symbol, timeframe, limit)
+        ohlcv_cache = get_ohlcv_cache()
         
         # Enhanced caching with change detection
         if use_cache:
-            ohlcv_cache = get_ohlcv_cache()
             cached_data = ohlcv_cache.get(key)
             
             if cached_data is not None:

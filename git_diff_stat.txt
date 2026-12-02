@@ -1,0 +1,36 @@
+commit 4e62c3dc25d667f5a7a40a6c6f319334d30aa4c1
+Author: qubeteck <qubeteck@gmail.com>
+Date:   Tue Dec 1 23:01:59 2026 +0300
+
+    fix: unblock long signals and unify bot settings (P0/P1)
+    
+    - Trend bias now uses EMA50/EMA200 plus price vs EMA200, so pullbacks stay valid
+    
+    - Regime classifier follows the same slow-EMA bias instead of blocking pullbacks
+    
+    - Counter-trend 1H structure is pullback context with a score penalty, not a veto
+    
+    - Trigger must occur after the pullback; trigger age widened from 4 to 10 bars
+    
+    - Primary engine always reports the stable trend_pullback label
+    
+    - Engine, API, UI and Telegram now read/write the singleton settings row
+    
+    - Health endpoint exposes scan heartbeat; added scripts/watchdog.py
+    
+    - Added long-signal and settings regression tests; updated diagnosis report
+
+ BOT_DIAGNOSIS_AND_RECOMMENDATIONS.md |  83 ++++++++++++++++-
+ RUN_AS_SERVICE.md                    |  54 ++++++++++-
+ app/dependencies.py                  |  33 ++-----
+ app/main.py                          |  16 ++++
+ app/schemas.py                       |   2 +
+ app/services/settings.py             |  14 ++-
+ app/strategy/confluence.py           | 171 +++++++++++++++++++++++------------
+ app/strategy/regime.py               |  23 ++---
+ app/strategy/structure.py            |  24 +++++
+ app/trading_config.py                |   5 +-
+ scripts/watchdog.py                  |  75 +++++++++++++++
+ tests/test_smoke.py                  |  21 +++++
+ tests/test_strategy_long_signals.py  | 154 +++++++++++++++++++++++++++++++
+ 13 files changed, 570 insertions(+), 105 deletions(-)

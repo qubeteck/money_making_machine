@@ -497,6 +497,30 @@ export function CommandCenterPage() {
             </span>
             <span className="ml-auto">{candles.length} candles · {timeframe}</span>
           </div>
+
+          {positions.length ? (
+            <div className="mt-2 space-y-2">
+              {positions.map((position) => {
+                const pos = position as PositionRow;
+                return (
+                  <div key={pos.id} className="flex items-center justify-between py-1 border-b border-slate-700">
+                    <div>
+                      <span className="font-semibold text-white">{pos.side}</span>
+                      <span>{fmtPrice(pos.entry)}</span>
+                      <span>{fmtPrice(pos.current)}</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-sm text-slate-300">
+                      <span className="mr-1">Qty</span><strong>{pos.qty}</strong>
+                      <span className="ml-auto">SL: {fmtPrice(pos.stop)}</span>
+                      <span className="ml-auto">TP: {fmtPrice(pos.takeProfit)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="mt-2 text-sm text-slate-500">No open positions</div>
+          )}
         </div>
       </Card>
 

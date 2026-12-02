@@ -1,0 +1,2 @@
+4e62c3d|2026-12-01 23:01|fix: unblock long signals and unify bot settings (P0/P1)
+ae68e09|2026-11-29 00:46|Add adaptive trading strategy design doc and UI surfaces

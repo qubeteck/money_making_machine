@@ -19,6 +19,7 @@ from app.models import BotSetting, DailyBacktestResult, JobRun, as_utc
 from app.services.market import display_symbol, get_market
 from app.services.settings import get_bot_settings, parse_symbols
 from app.strategy.backtest import run_backtest
+from app.strategy.types import history_days
 from app.trading_config import ADAPTIVE, BACKTEST_DEFAULTS, STRATEGY
 
 logger = logging.getLogger(__name__)
@@ -59,9 +60,7 @@ def _settings_signature(settings: BotSetting, days: int) -> str:
         "session_start_utc": int(settings.session_start_utc),
         "session_end_utc": int(settings.session_end_utc),
         "paper_mode": bool(settings.paper_mode),
-        "allow_alternatives": bool(
-            settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]
-        ),
+        "allow_alternatives": False,
         "rr_target": float(STRATEGY["rr_target"]),
         "max_hold_bars": int(STRATEGY["max_hold_bars"]),
         "min_confidence": float(ADAPTIVE["min_confidence"]),
@@ -401,9 +400,13 @@ class DailyBacktestGate:
                     "session_filter": bool(settings.session_filter),
                     "session_start_utc": int(settings.session_start_utc),
                     "session_end_utc": int(settings.session_end_utc),
-                    "allow_alternatives": bool(
-                        settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]
-                    ),
+                    "allow_alternatives": False,
+                    "trend_days": days
+                    + history_days(
+                        settings.trend_timeframe,
+                        int(STRATEGY["backtest_min_trend_index"]),
+                    )
+                    + 10,
                 }
 
             market = get_market()
@@ -416,7 +419,7 @@ class DailyBacktestGate:
                         symbol, snapshot["structure_timeframe"], days + 10
                     )
                     trend = market.fetch_history(
-                        symbol, snapshot["trend_timeframe"], days + 45
+                        symbol, snapshot["trend_timeframe"], snapshot["trend_days"]
                     )
                     result = run_backtest(
                         symbol,

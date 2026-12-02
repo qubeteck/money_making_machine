@@ -1,0 +1,113 @@
+commit fd913dbe70a3b9bc060937764436b1ddd5edd6c0
+Author: qubeteck <qubeteck@gmail.com>
+Date:   Tue Dec 1 22:12:48 2026 +0300
+
+    chore: snapshot current development state before strategy fixes
+    
+    Includes the current engine, strategy, broker, settings, web UI, migrations, deployment docs and social media assets already present in the working tree.
+
+ .env.example                                       |  24 +-
+ Additional_Markets_Recommendations.md              | 190 +++++
+ DEPLOY_TRADING_PATH.md                             | 261 ++++++
+ RUN_AS_SERVICE.md                                  | 183 +++++
+ Telegram_UI.md                                     | 197 +++++
+ additional_markets_recomendations.md               | 147 ++++
+ app/brokers/base.py                                |  29 +-
+ app/brokers/mexc.py                                | 360 +++++---
+ app/brokers/paper.py                               |  40 +-
+ app/config.py                                      | 103 ++-
+ app/db.py                                          | 127 ++-
+ app/main.py                                        | 115 ++-
+ app/models.py                                      | 121 ++-
+ app/routers/advanced_dashboard.py                  |  44 +-
+ app/routers/auth.py                                |  55 +-
+ app/routers/compat.py                              |  37 +-
+ app/routers/dashboard.py                           |  49 +-
+ app/routers/ui_api.py                              | 101 ++-
+ app/schemas.py                                     |   8 +
+ app/security.py                                    |   6 +-
+ app/services/daily_backtest.py                     | 302 +++++--
+ app/services/engine.py                             | 545 +++++++++++--
+ app/services/jobs.py                               |   2 +-
+ app/services/market.py                             |  74 ++
+ app/services/risk.py                               | 170 +++-
+ app/services/settings.py                           | 316 +++++--
+ app/services/telegram_bot.py                       | 415 +++++++++-
+ app/strategy/adaptive.py                           |  30 +-
+ app/strategy/backtest.py                           | 111 ++-
+ app/strategy/confluence.py                         | 295 +++++--
+ app/strategy/indicators.py                         | 132 +++
+ app/templates/backtest.html                        |  16 +-
+ app/templates/settings.html                        |  26 +-
+ app/trading_config.py                              |  96 ++-
+ app/web.py                                         |   4 +-
+ bbbbbbbbbbb.zip                                    | Bin 2391340 -> 0 bytes
+ dd.zip                                             | Bin 661739 -> 0 bytes
+ deploy/Caddyfile                                   |   2 +-
+ docker-compose.yml                                 |   1 +
+ docs/CONFIGURATION.md                              | 170 ++++
+ docs/FULL_SYSTEM_UPDATE_PLAN.md                    | 905 +++++++++++++++++++++
+ docs/SAAS_ADDITIONS_ROADMAP.md                     | 506 ++++++++++++
+ docs/SYSTEMS_DOCUMENTATION.md                      |  15 +-
+ docs/SYSTEM_MANAGEMENT.md                          | 177 ++++
+ docs/server_manual.md                              | 333 ++++++++
+ .../9f3c1a7b2d40_add_daily_backtest_results.py     | 116 +++
+ migrations/versions/add_initial_stop_to_trades.py  |  36 +
+ .../c8d2e4f6a1b3_add_signal_strategy_fields.py     |  57 ++
+ mmmm.zip                                           | Bin 2378936 -> 0 bytes
+ money_making_machine.zip                           | Bin 202934 -> 0 bytes
+ nbnb.zip                                           | Bin 2378936 -> 0 bytes
+ nginx-reverse-proxy.conf                           | 148 ++++
+ pyproject.toml                                     |   2 +-
+ readme.md                                          |   6 +
+ readmeforme.md                                     | 105 ++-
+ requirements.txt                                   |   2 +
+ run.py                                             |   8 +-
+ social_media/00_MASTER_BRIEF.md                    | 202 +++++
+ social_media/01_VOICEOVER_AND_RECORDING_GUIDE.md   | 201 +++++
+ social_media/README.md                             | 118 +++
+ social_media/assets/ai_video_prompts.md            |  96 +++
+ social_media/assets/compliance.md                  | 150 ++++
+ social_media/assets/hashtags.md                    |  99 +++
+ social_media/assets/hooks_and_ctas.md              |  91 +++
+ social_media/assets/platform_specs.md              | 115 +++
+ social_media/assets/posting_calendar.md            |  72 ++
+ social_media/assets/shot_list.md                   | 121 +++
+ social_media/assets/system_description.md          |  71 ++
+ social_media/assets/thumbnail_briefs.md            | 164 ++++
+ social_media/captions/facebook.md                  |  43 +
+ social_media/captions/instagram.md                 |  55 ++
+ social_media/captions/tiktok.md                    |  38 +
+ social_media/captions/youtube.md                   |  74 ++
+ social_media/scripts/01_youtube_long.md            | 117 +++
+ social_media/scripts/02_youtube_shorts.md          |  82 ++
+ social_media/scripts/03_tiktok.md                  |  80 ++
+ social_media/scripts/04_instagram_reels.md         |  84 ++
+ social_media/scripts/05_facebook_reels.md          |  85 ++
+ social_media/scripts/06_telegram_bot_demo.md       |  97 +++
+ social_media/scripts/07_dashboard_demo.md          |  97 +++
+ social_media/scripts/08_safety_and_risk.md         |  82 ++
+ social_media/voiceovers/01_youtube_long.txt        |  31 +
+ social_media/voiceovers/02_youtube_shorts.txt      |  11 +
+ social_media/voiceovers/03_tiktok.txt              |   9 +
+ social_media/voiceovers/04_instagram_reels.txt     |  11 +
+ social_media/voiceovers/05_facebook_reels.txt      |  13 +
+ social_media/voiceovers/06_telegram_bot_demo.txt   |  17 +
+ social_media/voiceovers/07_dashboard_demo.txt      |  19 +
+ social_media/voiceovers/08_safety_and_risk.txt     |  11 +
+ tests/test_smoke.py                                | 264 +++++-
+ web/index.html                                     |  10 +-
+ web/public/index.html                              |  18 +
+ web/public/site.webmanifest                        |   8 +-
+ web/src/App.tsx                                    |   3 +-
+ web/src/components/TradingViewChart.tsx            | 206 +++++
+ web/src/components/shell.tsx                       |  13 +-
+ web/src/lib/api.ts                                 |   4 +-
+ web/src/lib/config.ts                              |  49 ++
+ web/src/lib/hooks.ts                               |  10 +-
+ web/src/pages/DiagnosticsPage.tsx                  |  15 +-
+ web/src/pages/LivePricesPage.tsx                   |  54 +-
+ web/src/pages/LoginPage.tsx                        |  15 +-
+ web/vite.config.ts                                 |  27 +-
+ web/web.zip                                        | Bin 2359159 -> 0 bytes
+ 104 files changed, 9946 insertions(+), 626 deletions(-)

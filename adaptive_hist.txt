@@ -1,0 +1,2 @@
+fd913db|2026-12-01 22:12|chore: snapshot current development state before strategy fixes
+ae68e09|2026-11-29 00:46|Add adaptive trading strategy design doc and UI surfaces

@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.db import session_scope
-from app.trading_config import ADAPTIVE, BACKTEST_DEFAULTS
+from app.trading_config import BACKTEST_DEFAULTS, STRATEGY
 from app.models import BotLog, JobRun, ScanResult, Signal, Trade
 from app.services.analytics import (
     daily_realized_pnl,
@@ -33,6 +33,7 @@ from app.services.engine import get_engine
 from app.services.market import display_symbol, get_market, normalize_symbol
 from app.services.settings import get_bot_settings, parse_symbols
 from app.strategy.backtest import run_backtest
+from app.strategy.types import history_days
 from app.web import latest_scan_map
 
 router = APIRouter(prefix="/api/v1", tags=["dashboard-ui"])
@@ -413,11 +414,15 @@ async def backtest(payload: BacktestRequest) -> dict:
         settings.trend_timeframe
     )
 
+    trend_days = int(days) + history_days(
+        trend_timeframe, int(STRATEGY["backtest_min_trend_index"])
+    ) + 10
+
     def _run():
         market = get_market()
         entry = market.fetch_history(symbol, entry_timeframe, days)
         structure = market.fetch_history(symbol, structure_timeframe, days + 10)
-        trend = market.fetch_history(symbol, trend_timeframe, days + 45)
+        trend = market.fetch_history(symbol, trend_timeframe, trend_days)
         return run_backtest(
             symbol,
             entry,
@@ -432,7 +437,8 @@ async def backtest(payload: BacktestRequest) -> dict:
             session_filter=settings.session_filter,
             session_start_utc=settings.session_start_utc,
             session_end_utc=settings.session_end_utc,
-            allow_alternatives=bool(settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]),
+            # Backtests use the primary strategy only.
+            allow_alternatives=False,
         )
 
     try:

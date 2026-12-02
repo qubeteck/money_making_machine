@@ -436,6 +436,22 @@ def test_sqlite_backup_service() -> None:
     assert target.stat().st_size > 0
 
 
+def test_daily_gate_is_disabled_by_default() -> None:
+    from app.db import SessionLocal
+    from app.services.daily_backtest import DailyBacktestGate
+    from app.services.settings import get_bot_settings, parse_symbols
+
+    db = SessionLocal()
+    try:
+        settings = get_bot_settings(db)
+        state = DailyBacktestGate().status(db, settings)
+        assert state["enabled"] is False
+        assert state["ready"] is True
+        assert state["eligible_symbols"] == parse_symbols(settings.symbols)
+    finally:
+        db.close()
+
+
 def test_daily_gate_quality_rejects_negative_edge() -> None:
     from types import SimpleNamespace
 

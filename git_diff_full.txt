@@ -1,0 +1,954 @@
+commit 4e62c3dc25d667f5a7a40a6c6f319334d30aa4c1
+Author: qubeteck <qubeteck@gmail.com>
+Date:   Tue Dec 1 23:01:59 2026 +0300
+
+    fix: unblock long signals and unify bot settings (P0/P1)
+    
+    - Trend bias now uses EMA50/EMA200 plus price vs EMA200, so pullbacks stay valid
+    
+    - Regime classifier follows the same slow-EMA bias instead of blocking pullbacks
+    
+    - Counter-trend 1H structure is pullback context with a score penalty, not a veto
+    
+    - Trigger must occur after the pullback; trigger age widened from 4 to 10 bars
+    
+    - Primary engine always reports the stable trend_pullback label
+    
+    - Engine, API, UI and Telegram now read/write the singleton settings row
+    
+    - Health endpoint exposes scan heartbeat; added scripts/watchdog.py
+    
+    - Added long-signal and settings regression tests; updated diagnosis report
+
+diff --git a/BOT_DIAGNOSIS_AND_RECOMMENDATIONS.md b/BOT_DIAGNOSIS_AND_RECOMMENDATIONS.md
+index 2876e1f..5724a37 100644
+--- a/BOT_DIAGNOSIS_AND_RECOMMENDATIONS.md
++++ b/BOT_DIAGNOSIS_AND_RECOMMENDATIONS.md
+@@ -493,4 +493,85 @@ Key observations:
+ 
+ ---
+ 
+-*This report is a baseline for the fixes. No strategy, engine or settings behaviour was changed while producing it.*
++## Appendix D — P0/P1 implementation update (2026-12-01)
++
++The baseline above was produced before any behaviour changed. This appendix
++records the P0/P1 work that followed.
++
++### P0 — operational safety
++
++- **P0-1 (uptime observability):** `/health` now returns `last_scan_at` and
++  `scan_age_seconds`. Added `scripts/watchdog.py`, which exits non-zero when
++  the API is unreachable, the scheduler is stopped, or the last scan is older
++  than the configured threshold. `RUN_AS_SERVICE.md` includes a systemd timer
++  example so the check runs even when the main process is down.
++- **P0-2 (settings unification):** the engine, REST API, Telegram bot and UI
++  now all read/write the singleton `bot_settings` row. `get_user_settings()`
++  delegates to `get_bot_settings()`; `update_bot_settings()` no longer
++  reassigns `user_id`. Existing per-user rows are retained for audit but are
++  no longer read.
++- **P0-3 (schema safety):** verified that `init_db()` creates the pending
++  columns on startup, including `trades.initial_stop` and the scan-result
++  strategy/regime/confidence fields.
++
++### P1 — long-signal logic
++
++- **Trend bias:** longs now require `EMA50 > EMA200` and `price > EMA200`
++  instead of `price > EMA50`. A healthy pullback below EMA20/EMA50 remains a
++  valid long setup while the long-term trend is intact. Shorts are symmetric.
++- **Regime classifier:** uses the same slow-EMA bias, so a pullback is no
++  longer classified as `uncertain` and blocked before the strategy runs.
++- **Structure alignment:** finds the newest aligned 1H BOS/CHoCH within 30
++  bars. A newer counter-trend CHoCH is treated as pullback context with a
++  10-point confluence penalty, not a hard `structure-misaligned` veto.
++- **Trigger:** widened from 4 to 10 bars and now requires the trigger to occur
++  **after** the pullback low/high. A BOS that happened before the pullback is
++  rejected with `trigger-before-pullback`.
++- **Extension guard:** measures distance from the nearer of EMA20 and the
++  pullback reference, so entering near a zone is not rejected just because
++  price is far from EMA20.
++- **Labels:** the primary engine always reports `trend_pullback`; it no longer
++  appears as `mean_reversion`, `breakout` or `support_resistance`.
++- **Regression tests:** added `tests/test_strategy_long_signals.py` plus a
++  settings-singleton test in `tests/test_smoke.py`.
++
++### Validation
++
++- `pytest -q`: **33 passed**.
++- 180-day SMC-only replay (`min_score=70`, `allow_alternatives=False`):
++
++  | Symbol | Long | Short |
++  |---|---:|---:|
++  | BTC | 1,474 | 1,340 |
++  | ETH | 1,471 | 1,450 |
++  | SOL | 1,368 | 1,384 |
++
++- 90-day quality-gate replay with the live settings (`risk=0.5%`,
++  `min_score=70`, alternatives allowed):
++
++  | Symbol | Trades | Return | Profit factor | Max DD | Gate |
++  |---|---:|---:|---:|---:|---|
++  | BTC | 171 | -14.61% | 0.69 | 19.27% | Excluded |
++  | ETH | 183 | +0.65% | 1.01 | 7.72% | Eligible |
++  | SOL | 157 | +6.21% | 1.16 | 6.24% | Eligible |
++
++  BTC remains excluded by the quality gate, so the additional BTC longs are
++  not traded. ETH and SOL remain eligible.
++
++- The original 45-day replay covered a period that was bearish for ETH and
++  SOL; zero longs in that window was market direction, not a filter bug. The
++  180-day replay confirms both sides now qualify.
++
++### Remaining work
++
++- **P2:** daily-gate and execution fixes (duplicate-position rejection,
++  gate cadence, entry throttling).
++- **P3:** the requested non-SMC structure strategy from the GainzAlgo
++  `SMS(GAINALGO.pin` reference remains unimplemented. The exact acronym
++  (SMS vs. SMC vs. the user's earlier "SME") should be confirmed before
++  implementing it.
++
++---
++
++*The baseline diagnosis is preserved above. Appendix D records the P0/P1
++changes; no P2/P3 strategy work is included.*
+diff --git a/RUN_AS_SERVICE.md b/RUN_AS_SERVICE.md
+index f5b3441..428eb15 100644
+--- a/RUN_AS_SERVICE.md
++++ b/RUN_AS_SERVICE.md
+@@ -126,7 +126,8 @@ sudo systemctl status money-machine
+ 
+ # 2. Test the health endpoint (via nginx)
+ curl -sS https://ids.diredawa.et/trading/api/health
+-# Expected: {"ok": true, "database": true, "scheduler": true, ...}
++# Expected: {"ok": true, "database": true, "scheduler": true,
++#            "last_scan_at": "...", "scan_age_seconds": 12, ...}
+ 
+ # 3. Check the dashboard loads
+ curl -sS -o /dev/null -w "%{http_code}" https://ids.diredawa.et/trading/
+@@ -139,6 +140,57 @@ curl -sS -o /dev/null -w "main=%{http_code}\n" https://ids.diredawa.et/
+ 
+ ---
+ 
++## Heartbeat / watchdog
++
++`Restart=always` only helps while the service manager is alive.  The health
++endpoint now exposes `last_scan_at` and `scan_age_seconds`, and the repository
++includes an external watchdog:
++
++```bash
++cd /opt/money_machine
++.venv/bin/python scripts/watchdog.py \
++  --url http://127.0.0.1:8000/health \
++  --max-age 1800
++```
++
++Run it every five minutes with a systemd timer:
++
++```ini
++# /etc/systemd/system/money-machine-watchdog.service
++[Unit]
++Description=Money Machine scan heartbeat check
++
++[Service]
++Type=oneshot
++WorkingDirectory=/opt/money_machine
++ExecStart=/opt/money_machine/.venv/bin/python scripts/watchdog.py --max-age 1800
++```
++
++```ini
++# /etc/systemd/system/money-machine-watchdog.timer
++[Unit]
++Description=Run the Money Machine watchdog every five minutes
++
++[Timer]
++OnBootSec=5min
++OnUnitActiveSec=5min
++
++[Install]
++WantedBy=timers.target
++```
++
++```bash
++sudo systemctl daemon-reload
++sudo systemctl enable --now money-machine-watchdog.timer
++```
++
++The script exits non-zero when the API is unreachable, the scheduler is
++stopped, or no scan has completed within the threshold.  Wire that exit code
++into your existing alerting (for example, a systemd `OnFailure=` unit or your
++monitoring agent).
++
++---
++
+ ## Common issues & fixes
+ 
+ | Problem | Fix |
+diff --git a/app/dependencies.py b/app/dependencies.py
+index c12e7a1..b5857b9 100644
+--- a/app/dependencies.py
++++ b/app/dependencies.py
+@@ -46,27 +46,14 @@ def get_current_user(request: Request) -> CurrentUser:
+     )
+ 
+ 
+-def get_user_settings(db: Session, user_id: int | None):
+-    """Return the BotSetting row for *user_id*, or the global (single) row when
+-    ``user_id`` is ``None``.  This lets a SaaS deployment have one settings row
+-    per authenticated user while keeping the existing single‑row behaviour for
+-    local/development use."""
+-    from app.models import BotSetting
++def get_user_settings(db: Session, user_id: int | None = None):
++    """Compatibility shim for the legacy per-user settings lookup.
+ 
+-    if user_id is not None:
+-        row = db.query(BotSetting).filter(BotSetting.user_id == user_id).one_or_none()
+-        if row is not None:
+-            return row
+-        # create a new row tied to this user
+-        new_row = BotSetting(user_id=user_id)
+-        db.add(new_row)
+-        db.flush()
+-        return new_row
+-    # global (single) row
+-    row = db.query(BotSetting).filter(BotSetting.user_id == None).one_or_none()
+-    if row is not None:
+-        return row
+-    new_row = BotSetting(user_id=None)
+-    db.add(new_row)
+-    db.flush()
+-    return new_row
+\ No newline at end of file
++    The trading engine is a single process with one scheduler, so it can only
++    honour one settings row.  All callers now resolve that singleton row; the
++    ``user_id`` argument is kept for backwards compatibility and ignored.
++    Existing per-user rows are left in place for audit rather than deleted.
++    """
++    from app.services.settings import get_bot_settings
++
++    return get_bot_settings(db)
+\ No newline at end of file
+diff --git a/app/main.py b/app/main.py
+index 18d652b..06be390 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -767,9 +767,23 @@ async def security_and_auth(request: Request, call_next):
+ @app.get("/health", response_model=HealthResponse)
+ async def health(request: Request):
+     db_ok = True
++    last_scan_at: str | None = None
++    scan_age_seconds: int | None = None
+     try:
+         with session_scope() as db:
+             db.execute(text("SELECT 1"))
++            from app.services.settings import get_bot_settings
++
++            settings_row = get_bot_settings(db)
++            last_scan = settings_row.last_scan_at
++            if last_scan is not None:
++                if last_scan.tzinfo is None:
++                    last_scan = last_scan.replace(tzinfo=timezone.utc)
++                last_scan_at = last_scan.isoformat()
++                scan_age_seconds = max(
++                    0,
++                    int((datetime.now(timezone.utc) - last_scan).total_seconds()),
++                )
+     except Exception:
+         db_ok = False
+     scheduler = getattr(request.app.state, "scheduler", None)
+@@ -781,6 +795,8 @@ async def health(request: Request):
+         "uptime_seconds": int((datetime.now(timezone.utc) - started_at).total_seconds())
+         if started_at
+         else None,
++        "last_scan_at": last_scan_at,
++        "scan_age_seconds": scan_age_seconds,
+         "time": datetime.now(timezone.utc).isoformat(),
+     }
+ 
+diff --git a/app/schemas.py b/app/schemas.py
+index 10105a6..e834938 100644
+--- a/app/schemas.py
++++ b/app/schemas.py
+@@ -17,6 +17,8 @@ class HealthResponse(BaseModel):
+     database: bool
+     scheduler: bool | None = None
+     uptime_seconds: int | None = None
++    last_scan_at: str | None = None
++    scan_age_seconds: int | None = None
+     time: str
+ 
+ 
+diff --git a/app/services/settings.py b/app/services/settings.py
+index 40c4aaa..6972b73 100644
+--- a/app/services/settings.py
++++ b/app/services/settings.py
+@@ -217,25 +217,23 @@ def symbols_text(value: str) -> str:
+ def update_bot_settings(
+     db: Session, form: Mapping[str, Any], user_subject: int | None = None
+ ) -> BotSetting:
+-    """Apply a partial settings update.
++    """Apply a partial update to the singleton settings row.
+ 
+     Blank numeric fields keep their current value so an incomplete form cannot
+     wipe the risk configuration. Symbols are required because an empty list
+     would silently stop the scanner.
+ 
+-    If *user_subject* is provided (the authenticated user's ID), the returned
+-    BotSetting row gets ``user_id`` set so that per-user settings are isolated.
+-    When *user_subject* is ``None`` the existing single-row behaviour is preserved.
++    ``user_subject`` is accepted for backwards compatibility but ignored.  The
++    engine, scheduler and REST API all read ``BotSetting`` row 1, so writing a
++    per-user row would create settings the engine never sees.
+     """
+     row = get_bot_settings(db)
+-    return _apply_settings(row, form, user_subject)
++    return _apply_settings(row, form)
+ 
+ 
+ def _apply_settings(
+-    row: BotSetting, form: Mapping[str, Any], user_subject: int | None = None
++    row: BotSetting, form: Mapping[str, Any]
+ ) -> BotSetting:
+-    row.user_id = user_subject
+-
+     row.symbols = _symbols(form, row.symbols)
+     row.trend_timeframe = _timeframe(
+         form, "trend_timeframe", row.trend_timeframe, "Trend timeframe"
+diff --git a/app/strategy/confluence.py b/app/strategy/confluence.py
+index 35ae1de..b5b7de3 100644
+--- a/app/strategy/confluence.py
++++ b/app/strategy/confluence.py
+@@ -5,7 +5,7 @@ from datetime import datetime, timezone
+ from typing import Sequence
+ 
+ from app.strategy import indicators
+-from app.strategy.regime import RegimeState, detect_regime, strategy_for_regime
++from app.strategy.regime import RegimeState, detect_regime
+ from app.strategy.structure import (
+     Zone,
+     active_zones,
+@@ -13,6 +13,7 @@ from app.strategy.structure import (
+     detect_order_blocks,
+     detect_structure,
+     detect_swings,
++    last_aligned_event,
+     last_event,
+     nearest_swing,
+     structure_label,
+@@ -58,7 +59,7 @@ class Analysis:
+     atr: float
+     risk_distance: float
+     risk_pct: float
+-    strategy: str = "trend_following"
++    strategy: str = "trend_pullback"
+     regime: str = "uncertain"
+     regime_confidence: float = 0.0
+     signal_confidence: float = 0.0
+@@ -157,31 +158,18 @@ def _signal_confidence(
+     return max(0.0, min(100.0, confidence))
+ 
+ 
+-def _strategy_label(
+-    regime: RegimeState,
+-    structure_zone: bool,
+-    entry_zone: bool,
+-    momentum_ok: bool,
+-    volume_ok: bool,
+-) -> str:
+-    """Name the engine that produced (or would produce) this signal."""
+-    if regime.regime == "breakout":
+-        return "breakout"
+-    if regime.regime == "ranging":
+-        return "mean_reversion"
+-    if regime.regime == "high_volatility":
+-        return "volatility_adaptive"
+-    if regime.regime == "low_volatility":
+-        return "breakout"
+-    if regime.regime in {"trending_bullish", "trending_bearish"}:
+-        if structure_zone and entry_zone:
+-            return "support_resistance"
+-        if entry_zone:
+-            return "trend_pullback"
+-        if regime.adx >= 30.0 and momentum_ok and volume_ok:
+-            return "momentum_confirmation"
+-        return "trend_following"
+-    return strategy_for_regime(regime)
++PRIMARY_STRATEGY = "trend_pullback"
++
++
++def _strategy_label(*_args: object, **_kwargs: object) -> str:
++    """Return the stable label for the primary multi-timeframe engine.
++
++    Regime, zone and momentum overlays change the *quality* of a setup; they do
++    not turn the primary trend-pullback engine into a different strategy.  The
++    old regime-based labels made the primary signals appear as
++    ``mean_reversion``/``breakout`` and hid them from strategy filters.
++    """
++    return PRIMARY_STRATEGY
+ 
+ 
+ def analyze(
+@@ -249,12 +237,17 @@ def analyze(
+     if ema20 is None or ema50 is None or ema200 is None:
+         return None, Diagnostics("warming-up", "Trend EMAs are not ready", price=price)
+ 
+-    if ema50 > ema200 and price > ema50:
++    # The trend bias is defined by the slow-EMA relationship and price's
++    # position relative to the long-term EMA.  Requiring ``price > EMA50``
++    # turns every healthy pullback into ``no-trend``; that was the main reason
++    # the long side almost never qualified.  Entry location is handled by the
++    # pullback/zone logic below, not by the trend filter.
++    if ema50 > ema200 and price > ema200:
+         direction = 1
+-        htf_trend = f"{trend_tf} bullish (EMA50 > EMA200)"
+-    elif ema50 < ema200 and price < ema50:
++        htf_trend = f"{trend_tf} bullish (EMA50 > EMA200, price > EMA200)"
++    elif ema50 < ema200 and price < ema200:
+         direction = -1
+-        htf_trend = f"{trend_tf} bearish (EMA50 < EMA200)"
++        htf_trend = f"{trend_tf} bearish (EMA50 < EMA200, price < EMA200)"
+     else:
+         return None, Diagnostics(
+             "no-trend",
+@@ -270,30 +263,53 @@ def analyze(
+     s_atr = s_atr_series[-1] or 0.0
+     s_swings = detect_swings(structure_candles)
+     s_events = detect_structure(structure_candles, s_swings)
+-    s_event = last_event(s_events)
+-    structure_text = structure_label(s_events, structure_candles)
++    latest_s_event = last_event(s_events)
++    s_event = last_aligned_event(
++        s_events,
++        direction,
++        int(STRATEGY["structure_max_age_bars"]),
++        len(structure_candles),
++    )
++    latest_structure_text = structure_label(s_events, structure_candles)
+ 
+     if s_event is None:
+-        return None, Diagnostics("no-structure", f"{structure_tf} has no confirmed BOS/CHoCH yet", price=price, htf_trend=htf_trend)
+-
+-    structure_age = len(structure_candles) - 1 - s_event.index
+-    if s_event.direction != direction:
+-        return None, Diagnostics(
+-            "structure-misaligned",
+-            f"{structure_tf} structure is {structure_text}, against {trend_tf} trend",
+-            price=price,
+-            htf_trend=htf_trend,
+-            structure=structure_text,
++        if latest_s_event is None:
++            return None, Diagnostics(
++                "no-structure",
++                f"{structure_tf} has no confirmed BOS/CHoCH yet",
++                price=price,
++                htf_trend=htf_trend,
++            )
++        status = (
++            "structure-misaligned"
++            if latest_s_event.direction != direction
++            else "structure-stale"
+         )
+-    if structure_age > STRATEGY["structure_max_age_bars"]:
+         return None, Diagnostics(
+-            "structure-stale",
+-            f"{structure_tf} structure signal is {structure_age} bars old",
++            status,
++            f"{structure_tf} has no aligned BOS/CHoCH within "
++            f"{STRATEGY['structure_max_age_bars']} bars "
++            f"(latest: {latest_structure_text})",
+             price=price,
+             htf_trend=htf_trend,
+-            structure=structure_text,
++            structure=latest_structure_text,
+         )
+ 
++    structure_age = len(structure_candles) - 1 - s_event.index
++    aligned_structure_text = (
++        f"{s_event.kind} {'bullish' if s_event.direction == 1 else 'bearish'} "
++        f"({structure_age} bars ago)"
++    )
++    # A counter-trend event after the aligned one is normal during a pullback.
++    # Keep it as context and apply a score penalty instead of a hard veto.
++    structure_conflict = bool(
++        latest_s_event is not None and latest_s_event.direction != direction
++    )
++    if structure_conflict:
++        structure_text = f"{aligned_structure_text}; latest {latest_structure_text}"
++    else:
++        structure_text = aligned_structure_text
++
+     s_ema20 = indicators.ema(s_closes, STRATEGY["ema_fast"])[-1]
+     s_ema50 = indicators.ema(s_closes, STRATEGY["ema_slow"])[-1]
+     momentum_ok = _aligned(s_ema20, s_ema50, direction)
+@@ -365,26 +381,24 @@ def analyze(
+         max_age_bars=STRATEGY["entry_zone_max_age_bars"],
+     )
+ 
+-    dist_ema = abs(price - e_ema20)
+-    if dist_ema > STRATEGY["max_ema_distance_atr"] * e_atr:
+-        return None, Diagnostics(
+-            "extended",
+-            f"Price is {dist_ema / e_atr:.1f} ATR away from the {entry_tf} EMA20; not chasing",
+-            price=price,
+-            htf_trend=htf_trend,
+-            structure=structure_text,
+-        )
+-
++    pullback_lookback = int(STRATEGY["pullback_lookback"])
++    pullback_start = max(0, len(entry_candles) - pullback_lookback)
+     if direction == 1:
++        window_lows = e_lows[pullback_start:]
++        pullback_offset = min(range(len(window_lows)), key=window_lows.__getitem__)
++        pullback_index = pullback_start + pullback_offset
+         pullback_ref = e_near[0][0].top if e_near else e_ema20
+         pulled_back = (
+-            min(e_lows[-STRATEGY["pullback_lookback"] :])
++            window_lows[pullback_offset]
+             <= pullback_ref + STRATEGY["pullback_buffer_atr"] * e_atr
+         )
+     else:
++        window_highs = e_highs[pullback_start:]
++        pullback_offset = max(range(len(window_highs)), key=window_highs.__getitem__)
++        pullback_index = pullback_start + pullback_offset
+         pullback_ref = e_near[0][0].bottom if e_near else e_ema20
+         pulled_back = (
+-            max(e_highs[-STRATEGY["pullback_lookback"] :])
++            window_highs[pullback_offset]
+             >= pullback_ref - STRATEGY["pullback_buffer_atr"] * e_atr
+         )
+     if not pulled_back:
+@@ -396,6 +410,33 @@ def analyze(
+             structure=structure_text,
+         )
+ 
++    # The trigger must confirm the move *after* the pullback.  The old code
++    # accepted a BOS that happened before the pullback, then waited for price
++    # to return to the zone; that is a different (and usually invalid) setup.
++    if e_event.index < pullback_index:
++        return None, Diagnostics(
++            "trigger-before-pullback",
++            f"{entry_tf} {e_event.kind} trigger is older than the pullback; "
++            f"waiting for a fresh {('bullish' if direction == 1 else 'bearish')} "
++            "confirmation after the pullback",
++            price=price,
++            htf_trend=htf_trend,
++            structure=structure_text,
++        )
++
++    dist_ema = abs(price - e_ema20)
++    dist_ref = abs(price - pullback_ref)
++    extension_distance = min(dist_ema, dist_ref)
++    if extension_distance > STRATEGY["max_ema_distance_atr"] * e_atr:
++        return None, Diagnostics(
++            "extended",
++            f"Price is {extension_distance / e_atr:.1f} ATR away from the "
++            f"{entry_tf} EMA20 / pullback reference; not chasing",
++            price=price,
++            htf_trend=htf_trend,
++            structure=structure_text,
++        )
++
+     hour = (now or datetime.now(timezone.utc)).hour
+     session_ok = _in_session(hour, session_start_utc, session_end_utc)
+     if session_filter and not session_ok:
+@@ -412,10 +453,15 @@ def analyze(
+     volume_ratio = e_volumes[-1] / avg_volume if avg_volume > 0 else 0.0
+     volume_ok = volume_ratio >= STRATEGY["volume_multiplier"]
+ 
++    structure_score = int(STRATEGY["score_structure"])
++    if structure_conflict:
++        structure_score = max(
++            0, structure_score - int(STRATEGY["structure_conflict_penalty"])
++        )
+     components = {
+         "HTF trend": STRATEGY["score_trend"],
+         "HTF momentum": STRATEGY["score_momentum"] if momentum_ok else 0,
+-        "HTF structure": STRATEGY["score_structure"],
++        "HTF structure": structure_score,
+         "HTF zone": 0,
+         "LTF trigger": STRATEGY["score_trigger"],
+         "LTF zone": 0,
+@@ -426,6 +472,11 @@ def analyze(
+         f"{structure_tf} structure: {structure_text}",
+         f"Trigger: {trigger_text}",
+     ]
++    if structure_conflict:
++        reasons.append(
++            f"Latest {structure_tf} event is counter-trend; treated as pullback "
++            f"context (-{int(STRATEGY['structure_conflict_penalty'])} points)"
++        )
+     if momentum_ok:
+         reasons.append(momentum_text)
+     if s_near:
+diff --git a/app/strategy/regime.py b/app/strategy/regime.py
+index e530c2f..4ef69aa 100644
+--- a/app/strategy/regime.py
++++ b/app/strategy/regime.py
+@@ -95,21 +95,22 @@ def classify_regime(
+     """
+     reasons: list[str] = []
+ 
++    # Trend bias follows the slow-EMA relationship and price's position
++    # relative to the long-term EMA.  The old rule also required price above
++    # EMA20, which classified every healthy pullback as "no trend" and blocked
++    # the primary engine before it could see the setup.
+     bullish = (
+-        ema_fast is not None
+-        and ema_slow is not None
+-        and ema_fast > ema_slow
+-        and price > ema_fast
++        ema_slow is not None
++        and ema_trend is not None
++        and ema_slow > ema_trend
++        and price > ema_trend
+     )
+     bearish = (
+-        ema_fast is not None
+-        and ema_slow is not None
+-        and ema_fast < ema_slow
+-        and price < ema_fast
++        ema_slow is not None
++        and ema_trend is not None
++        and ema_slow < ema_trend
++        and price < ema_trend
+     )
+-    if ema_trend is not None:
+-        bullish = bullish and ema_slow is not None and ema_slow > ema_trend
+-        bearish = bearish and ema_slow is not None and ema_slow < ema_trend
+ 
+     direction = 1 if bullish else (-1 if bearish else 0)
+ 
+diff --git a/app/strategy/structure.py b/app/strategy/structure.py
+index 9d1cedd..f1d8bbb 100644
+--- a/app/strategy/structure.py
++++ b/app/strategy/structure.py
+@@ -233,6 +233,30 @@ def last_event(events: Sequence[StructureEvent]) -> StructureEvent | None:
+     return events[-1] if events else None
+ 
+ 
++def last_aligned_event(
++    events: Sequence[StructureEvent],
++    direction: int,
++    max_age_bars: int,
++    candle_count: int,
++) -> StructureEvent | None:
++    """Return the newest event in *direction* that is not older than *max_age_bars*.
++
++    A counter-trend event printed after the aligned one is deliberately ignored
++    here.  During a pullback that event is expected context, not an automatic
++    invalidation; callers can still apply a confidence penalty or a separate
++    invalidation rule.
++    """
++    for event in reversed(events):
++        if event.direction != direction:
++            continue
++        age = candle_count - 1 - event.index
++        if age <= max_age_bars:
++            return event
++        # Events are chronological, so every older aligned event is even older.
++        return None
++    return None
++
++
+ def structure_label(events: Sequence[StructureEvent], candles: Sequence[Candle]) -> str:
+     event = last_event(events)
+     if event is None:
+diff --git a/app/trading_config.py b/app/trading_config.py
+index 8bca374..e7e2d5e 100644
+--- a/app/trading_config.py
++++ b/app/trading_config.py
+@@ -174,11 +174,14 @@ STRATEGY: Final[dict[str, Any]] = {
+     "min_entry_candles": 60,
+     # Higher-timeframe structure.
+     "structure_max_age_bars": 30,
++    # A counter-trend CHoCH/BOS after the aligned event is normal during a
++    # pullback.  It reduces confluence instead of vetoing the setup.
++    "structure_conflict_penalty": 10,
+     "structure_zone_distance_atr": 2.0,
+     "structure_zone_max_age_bars": 500,
+     "fvg_gap_structure_atr": 0.12,
+     # Entry-timeframe trigger and zones.
+-    "trigger_max_age_bars": 4,
++    "trigger_max_age_bars": 10,
+     "entry_zone_distance_atr": 1.2,
+     "entry_zone_max_age_bars": 200,
+     "fvg_gap_entry_atr": 0.08,
+diff --git a/scripts/watchdog.py b/scripts/watchdog.py
+new file mode 100644
+index 0000000..4255f84
+--- /dev/null
++++ b/scripts/watchdog.py
+@@ -0,0 +1,75 @@
++"""External heartbeat check for a long-running Money Machine deployment.
++
++The in-process scheduler cannot alert you when the whole process is down.
++Run this script from cron or a systemd timer; it fails loudly when the API is
++unreachable, the scheduler is stopped, or the last scan is older than the
++configured threshold.
++
++Example:
++    python scripts/watchdog.py --url http://127.0.0.1:8000/health --max-age 1800
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++from urllib.error import URLError
++from urllib.parse import urlparse
++from urllib.request import urlopen
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description="Check the bot health endpoint.")
++    parser.add_argument(
++        "--url",
++        default="http://127.0.0.1:8000/health",
++        help="Health endpoint URL (default: http://127.0.0.1:8000/health)",
++    )
++    parser.add_argument(
++        "--max-age",
++        type=int,
++        default=1800,
++        help="Maximum allowed scan age in seconds (default: 1800)",
++    )
++    parser.add_argument("--timeout", type=float, default=10.0)
++    args = parser.parse_args()
++
++    if urlparse(args.url).scheme not in {"http", "https"}:
++        print(f"UNHEALTHY: unsupported URL scheme in {args.url!r}")
++        return 1
++
++    try:
++        with urlopen(args.url, timeout=args.timeout) as response:  # noqa: S310
++            payload = json.loads(response.read().decode("utf-8"))
++    except (URLError, TimeoutError, ValueError, OSError) as exc:
++        print(f"UNHEALTHY: cannot read {args.url}: {exc}")
++        return 1
++
++    if not payload.get("ok") or not payload.get("database"):
++        print(f"UNHEALTHY: database check failed: {payload}")
++        return 1
++    if not payload.get("scheduler"):
++        print("UNHEALTHY: scheduler is not running")
++        return 1
++
++    age = payload.get("scan_age_seconds")
++    if age is None:
++        print("UNHEALTHY: the bot has never completed a scan")
++        return 1
++    if age > args.max_age:
++        print(
++            f"UNHEALTHY: last scan was {age}s ago "
++            f"(threshold {args.max_age}s); check the service and scheduler"
++        )
++        return 1
++
++    print(
++        f"OK: scheduler running, last scan {age}s ago "
++        f"(threshold {args.max_age}s), last_scan_at={payload.get('last_scan_at')}"
++    )
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/test_smoke.py b/tests/test_smoke.py
+index 0d6c205..db1ecae 100644
+--- a/tests/test_smoke.py
++++ b/tests/test_smoke.py
+@@ -56,6 +56,8 @@ def test_health() -> None:
+     body = response.json()
+     assert body["ok"] is True
+     assert body["database"] is True
++    assert "last_scan_at" in body
++    assert "scan_age_seconds" in body
+ 
+ 
+ def test_security_headers() -> None:
+@@ -266,6 +268,25 @@ def test_settings_form_update_and_validation() -> None:
+         assert restored.status_code == 200
+ 
+ 
++def test_user_settings_resolve_to_engine_singleton() -> None:
++    from app.db import SessionLocal
++    from app.dependencies import get_user_settings
++    from app.services.settings import get_bot_settings, update_bot_settings
++
++    db = SessionLocal()
++    try:
++        engine_row = get_bot_settings(db)
++        legacy_row = get_user_settings(db, 424242)
++        assert legacy_row.id == engine_row.id == 1
++
++        # A legacy per-user write must not reassign the singleton row.
++        row = update_bot_settings(db, {}, user_subject=424242)
++        assert row.id == 1
++        assert row.user_id is None
++    finally:
++        db.close()
++
++
+ def test_settings_api_update_and_validation() -> None:
+     original = client.get("/api/v1/settings").json()
+ 
+diff --git a/tests/test_strategy_long_signals.py b/tests/test_strategy_long_signals.py
+new file mode 100644
+index 0000000..4752e30
+--- /dev/null
++++ b/tests/test_strategy_long_signals.py
+@@ -0,0 +1,154 @@
++"""Regression tests for the P1 long-signal fixes.
++
++These tests are intentionally synthetic and offline.  They lock in the two
++behaviours that made the long side unreachable:
++
++* a bullish trend may pull back below EMA20/EMA50 while price is still above
++  the long-term EMA, and
++* a counter-trend CHoCH during that pullback is context, not a hard veto.
++"""
++
++from __future__ import annotations
++
++from app.strategy.confluence import _strategy_label, analyze
++from app.strategy.regime import classify_regime
++from app.strategy.structure import StructureEvent, last_aligned_event
++from app.strategy.types import Candle
++
++
++def _candles(closes: list[float], tf_seconds: int, volumes: list[float] | None = None) -> list[Candle]:
++    candles: list[Candle] = []
++    for index, close in enumerate(closes):
++        open_ = closes[index - 1] if index else close
++        if close >= open_:
++            high = close + 0.5
++            low = open_ - 0.1
++        else:
++            high = open_ + 0.1
++            low = close - 0.5
++        volume = 1.0 if volumes is None else volumes[index]
++        candles.append(
++            Candle(
++                ts=index * tf_seconds,
++                open=open_,
++                high=high,
++                low=low,
++                close=close,
++                volume=volume,
++            )
++        )
++    return candles
++
++
++def _segment(start: float, end: float, count: int) -> list[float]:
++    step = (end - start) / count
++    return [start + step * (index + 1) for index in range(count)]
++
++
++def _synthetic_pullback() -> tuple[list[Candle], list[Candle], list[Candle]]:
++    """A bullish 4h trend with a 1h counter-trend CHoCH and a 15m long trigger."""
++    trend_closes = _segment(100, 212, 280) + _segment(212, 183, 20)
++    trend = _candles(trend_closes, 14400)
++
++    structure_closes = (
++        _segment(100, 150, 80)
++        + _segment(150, 140, 15)
++        + _segment(140, 180, 45)
++        + _segment(180, 170, 15)
++        + _segment(170, 210, 55)
++        + _segment(210, 200, 15)
++        + _segment(200, 220, 35)
++        + _segment(220, 215, 8)
++        + _segment(215, 235, 12)
++        + _segment(235, 200, 12)
++        + _segment(200, 202, 8)
++    )
++    structure = _candles(structure_closes, 3600)
++
++    entry_closes = (
++        _segment(180, 200, 200)
++        + _segment(200, 190, 20)
++        + _segment(190, 193, 5)
++        + _segment(193, 188, 7)
++        + _segment(188, 196, 8)
++    )
++    volumes = [1.0] * len(entry_closes)
++    for index in range(len(volumes) - 8, len(volumes)):
++        volumes[index] = 2.0
++    entry = _candles(entry_closes, 900, volumes)
++    return trend, structure, entry
++
++
++def test_counter_trend_event_does_not_hide_aligned_structure() -> None:
++    events = [
++        StructureEvent(index=5, ts=5, kind="BOS", direction=1, level=100.0, close=101.0),
++        StructureEvent(index=20, ts=20, kind="CHoCH", direction=-1, level=95.0, close=94.0),
++    ]
++
++    aligned = last_aligned_event(events, direction=1, max_age_bars=30, candle_count=30)
++    assert aligned is not None
++    assert aligned.index == 5
++    assert aligned.direction == 1
++
++    # The same event is stale when the caller uses a tighter window.
++    assert last_aligned_event(events, direction=1, max_age_bars=10, candle_count=30) is None
++
++
++def test_regime_stays_bullish_during_pullback_below_ema20() -> None:
++    state = classify_regime(
++        price=97.0,
++        ema_fast=100.0,
++        ema_slow=98.0,
++        ema_trend=90.0,
++        adx_value=30.0,
++        rsi_value=50.0,
++        atr_value=1.0,
++        atr_pct=1.0,
++        atr_percentile=0.5,
++        volume_ratio=1.0,
++        breakout_up=False,
++        breakout_down=False,
++        structure_direction=-1,
++    )
++
++    assert state.direction == 1
++    assert state.regime == "trending_bullish"
++
++
++def test_primary_strategy_label_is_stable() -> None:
++    assert _strategy_label() == "trend_pullback"
++    assert (
++        _strategy_label(
++            regime=None,
++            structure_zone=True,
++            entry_zone=True,
++            momentum_ok=True,
++            volume_ok=True,
++        )
++        == "trend_pullback"
++    )
++
++
++def test_synthetic_bullish_pullback_produces_a_long() -> None:
++    trend, structure, entry = _synthetic_pullback()
++
++    analysis, diagnostics = analyze(
++        symbol="TEST/USDT:USDT",
++        candles_by_tf={"4h": trend, "1h": structure, "15m": entry},
++        trend_tf="4h",
++        structure_tf="1h",
++        entry_tf="15m",
++        min_score=60.0,
++        session_filter=False,
++        min_confidence=0.0,
++        adaptive=False,
++    )
++
++    assert diagnostics.status == "signal"
++    assert analysis is not None
++    assert analysis.side == "long"
++    assert analysis.strategy == "trend_pullback"
++    assert "latest CHoCH bearish" in analysis.structure
++    assert "CHoCH bullish" in analysis.trigger
++    # The counter-trend 1h CHoCH is penalised, not treated as a veto.
++    assert analysis.components["HTF structure"] == 10

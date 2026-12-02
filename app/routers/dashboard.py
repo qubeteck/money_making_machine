@@ -25,7 +25,8 @@ from app.services.settings import (
 )
 from app.services.telegram_bot import parse_chat_ids
 from app.strategy.backtest import run_backtest
-from app.trading_config import ADAPTIVE
+from app.strategy.types import history_days
+from app.trading_config import STRATEGY
 from app.web import base_context, latest_scan_map, log_rows, signal_rows, templates
 
 router = APIRouter()
@@ -204,11 +205,16 @@ async def backtest_run(request: Request):
         context = base_context(request, db)
     context.update({"form": form_values, "result": None, "error": None})
 
+    trend_timeframe = str(settings.trend_timeframe)
+    trend_days = int(days) + history_days(
+        trend_timeframe, int(STRATEGY["backtest_min_trend_index"])
+    ) + 10
+
     def _run():
         market = get_market()
         entry = market.fetch_history(symbol, str(settings.entry_timeframe), days)
         structure = market.fetch_history(symbol, str(settings.structure_timeframe), days + 10)
-        trend = market.fetch_history(symbol, str(settings.trend_timeframe), days + 45)
+        trend = market.fetch_history(symbol, trend_timeframe, trend_days)
         return run_backtest(
             symbol,
             entry,
@@ -223,7 +229,8 @@ async def backtest_run(request: Request):
             session_filter=settings.session_filter,
             session_start_utc=settings.session_start_utc,
             session_end_utc=settings.session_end_utc,
-            allow_alternatives=bool(settings.paper_mode and ADAPTIVE["allow_alt_in_paper"]),
+            # Backtests use the primary strategy only.
+            allow_alternatives=False,
         )
 
     try:

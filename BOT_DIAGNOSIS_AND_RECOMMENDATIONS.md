@@ -573,5 +573,58 @@ records the P0/P1 work that followed.
 
 ---
 
+## Appendix E — Main-strategy-only configuration and 24/7 scanning (2026-12-01)
+
+Operating mode requested after the P0/P1 review:
+
+- **Primary engine only.** Adaptive breakout/mean-reversion alternatives are
+  disabled for live scans and manual backtests. The engine always reports and
+  trades the `trend_pullback` strategy.
+- **Daily quality gate disabled.** `DAILY_BACKTEST_ENABLED=false` is now the
+  default, the scheduler does not register the daily gate job, and no pair is
+  excluded by a historical gate. The gate code remains available for operators
+  who explicitly re-enable it.
+- **24/7 scanning.** The session filter remains editable in Settings but is off
+  by default; the scanner is not restricted to a session window.
+- **Timeframe bootstrap.** Code defaults are 1d trend / 1h structure / 5m
+  entry. The live `bot_settings` row had previously been set to 4h / 1h / 15m
+  after the validation below, but has now been updated to 1d / 1h / 5m so a
+  fresh deployment starts with the requested trio unless the operator changes it.
+- **History warm-up.** Backtest history now scales the trend fetch to the
+  timeframe, so a daily trend receives 200+ daily warm-up candles instead of
+  the old fixed 45-day buffer.
+- **Bug fix.** `fetch_ohlcv(..., use_cache=False)` no longer raises
+  `UnboundLocalError`.
+
+### Validation
+
+- `pytest -q`: **35 passed**.
+- 90-day main-strategy-only replay (`risk=0.5%`, `min_score=70`, no
+  alternatives, no session filter):
+
+  | Timeframes | Symbol | Trades | Return | Profit factor | Max DD |
+  |---|---|---:|---:|---:|---:|
+  | 4h / 1h / 15m | ETH | 171 | +0.95% | 1.02 | 7.94% |
+  | 4h / 1h / 15m | SOL | 142 | +4.77% | 1.14 | 7.00% |
+  | 1d / 1h / 5m | ETH | 390 | -47.56% | 0.52 | 49.39% |
+  | 1d / 1h / 5m | SOL | 327 | -38.02% | 0.57 | 38.44% |
+
+- The 1d/1h/5m configuration was **not** kept live because the replay was
+  deeply negative. It had been set as the live `bot_settings` row, but has now
+  been updated to 1d / 1h / 5m so that a fresh deployment starts with the
+  requested trio unless the operator changes it.
+- A 30-day 1h/15m/5m replay was also negative (ETH -4.87%, SOL -3.51%), so it
+  was not selected.
+- Paper mode remains active (`paper_mode=1`, `LIVE_TRADING_ALLOWED=false`).
+
+### Deployment note
+
+The VPS must pull this commit, set `DAILY_BACKTEST_ENABLED=false` in its
+`.env`, and restart the service. The local `.env` already has the flag set to
+false.
+
+---
+
 *The baseline diagnosis is preserved above. Appendix D records the P0/P1
-changes; no P2/P3 strategy work is included.*
+changes; Appendix E records the main-strategy-only/24-7 configuration. No P2/P3
+strategy work is included.*

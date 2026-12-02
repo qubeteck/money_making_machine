@@ -54,10 +54,11 @@ TIMEFRAME_OPTIONS: Final[dict[str, tuple[str, ...]]] = {
 # These are the values written to a new ``bot_settings`` row. They are also the
 # fallback defaults for the Settings UI, the REST API and Telegram.
 TRADING_DEFAULTS: Final[dict[str, Any]] = {
-    "symbols": "BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT",
-    "trend_timeframe": "4h",
+    "symbols": "BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT,NAS100/USDT:USDT,XAU/USDT:USDT,XRP/USDT:USDT,JPY/USDT:USDT,USOIL/USDT:USDT",
+    # Main strategy timeframes: daily bias, hourly structure, 5-minute entry.
+    "trend_timeframe": "1d",
     "structure_timeframe": "1h",
-    "entry_timeframe": "15m",
+    "entry_timeframe": "5m",
     "risk_pct": 0.5,
     "max_daily_loss_pct": 2.0,
     "max_open_positions": 2,
@@ -66,6 +67,7 @@ TRADING_DEFAULTS: Final[dict[str, Any]] = {
     "starting_balance": 1000.0,
     "taker_fee_pct": 0.05,
     "slippage_pct": 0.02,
+    # Off by default: the scanner runs 24/7 unless the operator opts in.
     "session_filter": False,
     "session_start_utc": 7,
     "session_end_utc": 21,
@@ -255,8 +257,8 @@ REGIME: Final[dict[str, Any]] = {
 # The adaptive layer keeps the proven multi-timeframe SMC strategy as the
 # primary entry engine.  Regime detection decides whether the environment is
 # suitable, scales risk, and can hand control to the breakout / mean-reversion
-# candidates.  Alternative entries are paper-only by default: they must be
-# backtested and promoted deliberately before they can run live.
+# candidates.  Alternative entries are disabled by default: the live engine
+# and backtests trade the primary trend-pullback strategy only.
 ADAPTIVE: Final[dict[str, Any]] = {
     "enabled": True,
     # A signal must clear both the confluence score and this confidence floor.
@@ -264,8 +266,8 @@ ADAPTIVE: Final[dict[str, Any]] = {
     # Risk is multiplied by these factors when volatility is elevated.
     "high_vol_risk_multiplier": 0.5,
     "extreme_vol_risk_multiplier": 0.25,
-    # Alternative entry engines.  They are allowed in paper mode only.
-    "allow_alt_in_paper": True,
+    # Alternative entry engines remain available for explicit experiments,
+    # but callers must opt in; live scans and backtests pass False.
     "breakout_stop_atr": 1.0,
     "breakout_min_adx": 18.0,
     "mean_reversion_stop_atr": 0.9,
